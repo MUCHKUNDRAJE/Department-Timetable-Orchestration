@@ -24,7 +24,8 @@ function toFaculty(row, subjectIds = []) {
     department:      row.department,
     designation:     row.designation,
     roles,
-    email:           row.email,
+    contactNumber:   row.contact_number || '',
+    email:           row.email || '',
     maxWeeklyHours:  row.max_weekly_hours,
     subjectIds,
   };
@@ -34,8 +35,9 @@ function toFaculty(row, subjectIds = []) {
 const facultyValidators = [
   body('name').trim().notEmpty().withMessage('name is required'),
   body('department').trim().notEmpty().withMessage('department is required'),
-  body('designation').trim().notEmpty().withMessage('designation is required'),
-  body('email').isEmail().withMessage('valid email is required'),
+  body('designation').optional({ nullable: true }).trim(),
+  body('contactNumber').optional({ nullable: true }).trim(),
+  body('email').optional({ nullable: true, checkFalsy: true }).trim().isEmail().withMessage('valid email is required'),
   body('maxWeeklyHours').optional().isInt({ min: 1, max: 40 }).withMessage('maxWeeklyHours must be 1-40'),
   body('subjectIds').optional().isArray().withMessage('subjectIds must be an array'),
   body('roles').optional().isArray().withMessage('roles must be an array'),
@@ -68,7 +70,7 @@ router.post('/', facultyValidators, validate, async (req, res, next) => {
   try {
     await client.query('BEGIN');
 
-    const { name, nickname, department, designation, roles = [], email, maxWeeklyHours = 20, subjectIds = [] } = req.body;
+    const { name, nickname, department, designation = 'Professor', roles = [], contactNumber = '', email = '', maxWeeklyHours = 20, subjectIds = [] } = req.body;
     const id = `fac_${uuidv4().replace(/-/g, '').slice(0, 12)}`; // Always server-generated
     const validRoles = Array.isArray(roles) ? roles : [];
 
@@ -100,9 +102,9 @@ router.post('/', facultyValidators, validate, async (req, res, next) => {
     }
 
     const facResult = await client.query(
-      `INSERT INTO faculty (id, name, nickname, department, designation, roles, email, max_weekly_hours)
-       VALUES ($1,$2,$3,$4,$5,$6,$7,$8) RETURNING *`,
-      [id, name.trim(), nickname?.trim() || null, department.trim(), designation.trim(), JSON.stringify(validRoles), email.trim(), maxWeeklyHours]
+      `INSERT INTO faculty (id, name, nickname, department, designation, roles, contact_number, email, max_weekly_hours)
+       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9) RETURNING *`,
+      [id, name.trim(), nickname?.trim() || null, department.trim(), (designation || 'Professor').trim(), JSON.stringify(validRoles), (contactNumber || '').trim(), (email || '').trim(), maxWeeklyHours]
     );
 
     // Insert faculty_subjects join rows
@@ -130,7 +132,7 @@ router.put('/:id', facultyValidators, validate, async (req, res, next) => {
   try {
     await client.query('BEGIN');
 
-    const { name, nickname, department, designation, roles = [], email, maxWeeklyHours = 20, subjectIds = [] } = req.body;
+    const { name, nickname, department, designation = 'Professor', roles = [], contactNumber = '', email = '', maxWeeklyHours = 20, subjectIds = [] } = req.body;
     const validRoles = Array.isArray(roles) ? roles : [];
 
     // Designation validation: HOD (max 1) and Timetable Incharge (max 5)
@@ -164,9 +166,9 @@ router.put('/:id', facultyValidators, validate, async (req, res, next) => {
 
     const facResult = await client.query(
       `UPDATE faculty
-       SET name=$2, nickname=$3, department=$4, designation=$5, roles=$6, email=$7, max_weekly_hours=$8, updated_at=NOW()
+       SET name=$2, nickname=$3, department=$4, designation=$5, roles=$6, contact_number=$7, email=$8, max_weekly_hours=$9, updated_at=NOW()
        WHERE id=$1 RETURNING *`,
-      [req.params.id, name.trim(), nickname?.trim() || null, department.trim(), designation.trim(), JSON.stringify(validRoles), email.trim(), maxWeeklyHours]
+      [req.params.id, name.trim(), nickname?.trim() || null, department.trim(), (designation || 'Professor').trim(), JSON.stringify(validRoles), (contactNumber || '').trim(), (email || '').trim(), maxWeeklyHours]
     );
     if (facResult.rowCount === 0) {
       await client.query('ROLLBACK');

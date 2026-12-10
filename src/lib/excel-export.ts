@@ -436,10 +436,10 @@ async function buildClassWorksheet(workbook: ExcelJS.Workbook, params: BuildShee
           const g2 = Array.from(new Set([initA3, initA4].filter(Boolean))).join('/');
           subjectText = g1 === g2 ? `[${g1}] PRACTICALS` : `[${g1}]/[${g2}] PRACTICALS`;
 
-          const facA1 = getFacultyInitials(facultyList.find((f) => f.id === bA1?.facultyId));
-          const facA2 = getFacultyInitials(facultyList.find((f) => f.id === bA2?.facultyId));
-          const facA3 = getFacultyInitials(facultyList.find((f) => f.id === bA3?.facultyId));
-          const facA4 = getFacultyInitials(facultyList.find((f) => f.id === bA4?.facultyId));
+          const facA1 = bA1?.facultyId ? getFacultyInitials(facultyList.find((f) => f.id === bA1.facultyId)) : '—';
+          const facA2 = bA2?.facultyId ? getFacultyInitials(facultyList.find((f) => f.id === bA2.facultyId)) : '—';
+          const facA3 = bA3?.facultyId ? getFacultyInitials(facultyList.find((f) => f.id === bA3.facultyId)) : '—';
+          const facA4 = bA4?.facultyId ? getFacultyInitials(facultyList.find((f) => f.id === bA4.facultyId)) : '—';
 
           facultyText = `[A1]-[${facA1}],[A2]-[${facA2}]/[A3]-[${facA3}],[A4]-[${facA4}]`;
 
@@ -459,7 +459,7 @@ async function buildClassWorksheet(workbook: ExcelJS.Workbook, params: BuildShee
           const lab = labs.find((l) => l.id === assignment.labId);
 
           subjectText = `[${subj?.abbreviation || getSubjectInitials(subj)}] PRACTICALS`;
-          facultyText = getFacultyInitials(fac);
+          facultyText = assignment.facultyId && fac ? getFacultyInitials(fac) : '—';
           roomText = lab ? `[${lab.name}]` : '[LAB]';
         }
 
@@ -505,7 +505,7 @@ async function buildClassWorksheet(workbook: ExcelJS.Workbook, params: BuildShee
         const room = rooms.find((r) => r.id === assignment.roomId);
 
         const subAbbr = subj?.abbreviation || getSubjectInitials(subj);
-        const facAbbr = getFacultyInitials(fac);
+        const facAbbr = assignment.facultyId && fac ? getFacultyInitials(fac) : '';
         const roomName = room ? `[${room.name}]` : '[EL-102]';
 
         // Per-subject palette color; fallback to light blue if not mapped
@@ -833,7 +833,7 @@ async function buildClassWorksheet(workbook: ExcelJS.Workbook, params: BuildShee
   borderRange(`A${boxDataRow}:B${boxDataRow}`);
 
   styleCell(`C${boxDataRow}`, {
-    value: classTeacher?.email || '—',
+    value: classTeacher?.contactNumber || '—',
     font: { size: 9, bold: false },
     alignment: { vertical: 'middle', horizontal: 'center' },
     border: THIN_BORDER,
@@ -869,7 +869,7 @@ async function buildClassWorksheet(workbook: ExcelJS.Workbook, params: BuildShee
   borderRange(`D${boxDataRow}:F${boxDataRow}`);
 
   styleCell(`G${boxDataRow}`, {
-    value: incharges[0]?.email || '—',
+    value: incharges[0]?.contactNumber || '—',
     font: { size: 9, bold: false },
     alignment: { vertical: 'middle', horizontal: 'center' },
     border: THIN_BORDER,
@@ -905,7 +905,7 @@ async function buildClassWorksheet(workbook: ExcelJS.Workbook, params: BuildShee
   borderRange(`H${boxDataRow}:I${boxDataRow}`);
 
   styleCell(`J${boxDataRow}`, {
-    value: hod?.email || '—',
+    value: hod?.contactNumber || '—',
     font: { size: 9, bold: false },
     alignment: { vertical: 'middle', horizontal: 'center' },
     border: THIN_BORDER,
@@ -971,10 +971,11 @@ interface BuildLabSheetParams {
   labs: Lab[];
   assignments: Assignment[];
   academicSession?: string;
+  version?: string;
 }
 
 async function buildLabWorksheet(workbook: ExcelJS.Workbook, params: BuildLabSheetParams): Promise<ExcelJS.Worksheet> {
-  const { lab, classes, facultyList, subjects, assignments, academicSession = '' } = params;
+  const { lab, classes, facultyList, subjects, assignments, academicSession = '', version = 'Version-1' } = params;
 
   const labAssignments = assignments.filter((a) => {
     if (a.labId === lab.id) return true;
@@ -1030,8 +1031,9 @@ async function buildLabWorksheet(workbook: ExcelJS.Workbook, params: BuildLabShe
   ws.getRow(2).height = 22;
   ws.mergeCells('A2:D2');
   styleCell('A2', { value: `Lab: ${lab.name}  |  Capacity: ${lab.capacity || 30} Workstations  |  Location: ${lab.location || 'Main Block'}`, font: { size: 10, bold: true }, alignment: { vertical: 'middle', horizontal: 'left' }, border: THIN_BORDER });
-  ws.mergeCells('E2:J2');
+  ws.mergeCells('E2:I2');
   styleCell('E2', { value: 'LABORATORY UTILIZATION SCHEDULE — Academic Time Table', font: { size: 11, bold: true }, alignment: { vertical: 'middle', horizontal: 'center' }, border: THIN_BORDER });
+  styleCell('J2', { value: version, font: { size: 10, bold: true }, alignment: { vertical: 'middle', horizontal: 'center' }, border: THIN_BORDER });
 
   // Row 3: Time header
   ws.getRow(3).height = 26;
@@ -1095,7 +1097,7 @@ async function buildLabWorksheet(workbook: ExcelJS.Workbook, params: BuildLabShe
         const attendingClass = classes.find((c) => c.id === (assignment.targetType === 'class' ? assignment.targetId : assignment.classId));
 
         const subAbbr = subj?.abbreviation || getSubjectInitials(subj) || 'LAB';
-        const facAbbr = getFacultyInitials(fac);
+        const facAbbr = assignment.facultyId && fac ? getFacultyInitials(fac) : '—';
         const className = attendingClass?.name || '—';
 
         const argb = COLORS.LIGHT_PINK;
@@ -1179,10 +1181,11 @@ interface BuildRoomSheetParams {
   labs: Lab[];
   assignments: Assignment[];
   academicSession?: string;
+  version?: string;
 }
 
 async function buildRoomWorksheet(workbook: ExcelJS.Workbook, params: BuildRoomSheetParams): Promise<ExcelJS.Worksheet> {
-  const { room, classes, facultyList, subjects, assignments, academicSession = '' } = params;
+  const { room, classes, facultyList, subjects, assignments, academicSession = '', version = 'Version-1' } = params;
 
   const roomAssignments = assignments.filter((a) => a.roomId === room.id || (a.targetType === 'room' && a.targetId === room.id));
 
@@ -1230,8 +1233,9 @@ async function buildRoomWorksheet(workbook: ExcelJS.Workbook, params: BuildRoomS
   ws.getRow(2).height = 22;
   ws.mergeCells('A2:D2');
   styleCell('A2', { value: `Room: ${room.name}  |  Capacity: ${room.capacity || 70} Students  |  Building: ${room.building || 'Main Wing'}`, font: { size: 10, bold: true }, alignment: { vertical: 'middle', horizontal: 'left' }, border: THIN_BORDER });
-  ws.mergeCells('E2:J2');
+  ws.mergeCells('E2:I2');
   styleCell('E2', { value: 'CLASSROOM ALLOCATION SCHEDULE — Academic Time Table', font: { size: 11, bold: true }, alignment: { vertical: 'middle', horizontal: 'center' }, border: THIN_BORDER });
+  styleCell('J2', { value: version, font: { size: 10, bold: true }, alignment: { vertical: 'middle', horizontal: 'center' }, border: THIN_BORDER });
 
   // Row 3 time header
   ws.getRow(3).height = 26;
@@ -1292,7 +1296,7 @@ async function buildRoomWorksheet(workbook: ExcelJS.Workbook, params: BuildRoomS
         const attendingClass = classes.find((c) => c.id === (assignment.targetType === 'class' ? assignment.targetId : assignment.classId));
 
         const subAbbr = subj?.abbreviation || getSubjectInitials(subj) || '—';
-        const facAbbr = getFacultyInitials(fac);
+        const facAbbr = assignment.facultyId && fac ? getFacultyInitials(fac) : '—';
         const className = attendingClass?.name || '—';
 
         const argb = (assignment.subjectId && subjectColorMap2.get(assignment.subjectId)) || COLORS.LIGHT_BLUE;
@@ -1371,12 +1375,17 @@ interface BuildFacultySheetParams {
   labs: Lab[];
   assignments: Assignment[];
   academicSession?: string;
+  version?: string;
 }
 
 async function buildFacultyWorksheet(workbook: ExcelJS.Workbook, params: BuildFacultySheetParams): Promise<ExcelJS.Worksheet> {
-  const { fac, classes, subjects, rooms, labs, assignments, academicSession = '' } = params;
+  const { fac, classes, subjects, rooms, labs, assignments, academicSession = '', version = 'Version-1' } = params;
 
-  const facAssignments = assignments.filter((a) => a.facultyId === fac.id);
+  const facAssignments = assignments.filter(
+    (a) =>
+      a.facultyId === fac.id ||
+      Boolean(a.labBatches && a.labBatches.some((b) => b.facultyId === fac.id))
+  );
 
   const sheetName = fac.name.replace(/[\\/*?:[\]]/g, '').slice(0, 31) || 'Faculty';
   const ws = workbook.addWorksheet(sheetName, {
@@ -1422,8 +1431,9 @@ async function buildFacultyWorksheet(workbook: ExcelJS.Workbook, params: BuildFa
   ws.getRow(2).height = 22;
   ws.mergeCells('A2:D2');
   styleCell('A2', { value: `Faculty: ${fac.name}  |  ${fac.designation}  |  Dept: ${fac.department || 'CT'}`, font: { size: 10, bold: true }, alignment: { vertical: 'middle', horizontal: 'left' }, border: THIN_BORDER });
-  ws.mergeCells('E2:J2');
+  ws.mergeCells('E2:I2');
   styleCell('E2', { value: `Weekly Load: ${facAssignments.reduce((acc, a) => acc + (a.duration || 1), 0)} hrs  |  Lectures: ${facAssignments.filter((a) => a.duration === 1).length}  |  Lab Blocks: ${facAssignments.filter((a) => a.duration === 2).length}`, font: { size: 10, bold: true }, alignment: { vertical: 'middle', horizontal: 'center' }, border: THIN_BORDER });
+  styleCell('J2', { value: version, font: { size: 10, bold: true }, alignment: { vertical: 'middle', horizontal: 'center' }, border: THIN_BORDER });
 
   // Row 3 time header
   ws.getRow(3).height = 26;
@@ -1666,7 +1676,8 @@ export async function exportAllClassesToExcel(
   labs: Lab[],
   assignments: Assignment[],
   academicSession?: string,
-  filename?: string
+  filename?: string,
+  version?: string
 ): Promise<boolean> {
   try {
     const workbook = new ExcelJS.Workbook();
@@ -1692,6 +1703,7 @@ export async function exportAllClassesToExcel(
         labs,
         assignments,
         academicSession,
+        version,
       });
     }
 
@@ -1739,14 +1751,15 @@ export async function exportAllLabsToExcel(
   rooms: Room[],
   assignments: Assignment[],
   academicSession?: string,
-  filename?: string
+  filename?: string,
+  version?: string
 ): Promise<boolean> {
   try {
     const workbook = new ExcelJS.Workbook();
     await initializeProtectedWorkbook(workbook);
     if (!labs || labs.length === 0) throw new Error('No lab records available.');
     for (const lab of labs) {
-      await buildLabWorksheet(workbook, { lab, classes, facultyList, subjects, rooms, labs, assignments, academicSession });
+      await buildLabWorksheet(workbook, { lab, classes, facultyList, subjects, rooms, labs, assignments, academicSession, version });
     }
     const safeName = filename || `ALL_LABS_TIMETABLE_YCCE_${(academicSession || '2026-2027').replace(/[^a-zA-Z0-9]/g, '_')}`;
     const buffer = await workbook.xlsx.writeBuffer();
@@ -1790,14 +1803,15 @@ export async function exportAllRoomsToExcel(
   labs: Lab[],
   assignments: Assignment[],
   academicSession?: string,
-  filename?: string
+  filename?: string,
+  version?: string
 ): Promise<boolean> {
   try {
     const workbook = new ExcelJS.Workbook();
     await initializeProtectedWorkbook(workbook);
     if (!rooms || rooms.length === 0) throw new Error('No room records available.');
     for (const room of rooms) {
-      await buildRoomWorksheet(workbook, { room, classes, facultyList, subjects, rooms, labs, assignments, academicSession });
+      await buildRoomWorksheet(workbook, { room, classes, facultyList, subjects, rooms, labs, assignments, academicSession, version });
     }
     const safeName = filename || `ALL_ROOMS_TIMETABLE_YCCE_${(academicSession || '2026-2027').replace(/[^a-zA-Z0-9]/g, '_')}`;
     const buffer = await workbook.xlsx.writeBuffer();
@@ -1841,14 +1855,15 @@ export async function exportAllFacultyToExcel(
   labs: Lab[],
   assignments: Assignment[],
   academicSession?: string,
-  filename?: string
+  filename?: string,
+  version?: string
 ): Promise<boolean> {
   try {
     const workbook = new ExcelJS.Workbook();
     await initializeProtectedWorkbook(workbook);
     if (!facultyList || facultyList.length === 0) throw new Error('No faculty records available.');
     for (const fac of facultyList) {
-      await buildFacultyWorksheet(workbook, { fac, classes, facultyList, subjects, rooms, labs, assignments, academicSession });
+      await buildFacultyWorksheet(workbook, { fac, classes, facultyList, subjects, rooms, labs, assignments, academicSession, version });
     }
     const safeName = filename || `ALL_FACULTY_TIMETABLE_YCCE_${(academicSession || '2026-2027').replace(/[^a-zA-Z0-9]/g, '_')}`;
     const buffer = await workbook.xlsx.writeBuffer();

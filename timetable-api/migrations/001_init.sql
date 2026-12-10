@@ -58,9 +58,10 @@ CREATE TABLE subjects (
   type         TEXT CHECK (type IN ('lecture', 'lab')) NOT NULL DEFAULT 'lecture',
   credits      INTEGER NOT NULL DEFAULT 3 CHECK (credits BETWEEN 1 AND 4),
   color        TEXT NOT NULL DEFAULT '#5755FE',
-  department   TEXT NOT NULL,
-  semester     INTEGER NOT NULL CHECK (semester BETWEEN 1 AND 8),
-  created_at   TIMESTAMPTZ DEFAULT NOW(),
+  department       TEXT NOT NULL,
+  semester         INTEGER NOT NULL CHECK (semester BETWEEN 1 AND 8),
+  requires_faculty BOOLEAN NOT NULL DEFAULT true,
+  created_at       TIMESTAMPTZ DEFAULT NOW(),
   updated_at   TIMESTAMPTZ DEFAULT NOW()
 );
 
@@ -71,7 +72,8 @@ CREATE TABLE faculty (
   nickname         TEXT,
   department       TEXT NOT NULL,
   designation      TEXT NOT NULL,
-  email            TEXT NOT NULL UNIQUE,
+  contact_number   TEXT NOT NULL DEFAULT '',
+  email            TEXT DEFAULT '',
   max_weekly_hours INTEGER NOT NULL DEFAULT 20,
   created_at       TIMESTAMPTZ DEFAULT NOW(),
   updated_at       TIMESTAMPTZ DEFAULT NOW()

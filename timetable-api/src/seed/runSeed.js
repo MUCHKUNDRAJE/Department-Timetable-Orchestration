@@ -40,16 +40,16 @@ async function seed() {
     console.log('[Seed] Inserting subjects...');
     for (const s of SEED_SUBJECTS) {
       await client.query(
-        `INSERT INTO subjects (id, name, code, abbreviation, type, credits, color, department, semester) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)`,
-        [s.id, s.name, s.code, s.abbreviation ?? null, s.type, s.credits || 3, s.color, s.department, s.semester]
+        `INSERT INTO subjects (id, name, code, abbreviation, type, credits, color, department, semester, requires_faculty) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)`,
+        [s.id, s.name, s.code, s.abbreviation ?? null, s.type, s.credits || 3, s.color, s.department, s.semester, s.requiresFaculty !== false]
       );
     }
 
     console.log('[Seed] Inserting faculty & mappings...');
     for (const f of SEED_FACULTY) {
       await client.query(
-        `INSERT INTO faculty (id, name, nickname, department, designation, email, max_weekly_hours) VALUES ($1,$2,$3,$4,$5,$6,$7)`,
-        [f.id, f.name, f.nickname ?? null, f.department, f.designation, f.email, f.maxWeeklyHours]
+        `INSERT INTO faculty (id, name, nickname, department, designation, contact_number, email, max_weekly_hours) VALUES ($1,$2,$3,$4,$5,$6,$7,$8)`,
+        [f.id, f.name, f.nickname ?? null, f.department, f.designation, f.contactNumber || '', f.email || '', f.maxWeeklyHours]
       );
       for (const subjId of f.subjectIds) {
         await client.query(

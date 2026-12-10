@@ -45,6 +45,8 @@ export interface TimetableStore {
   assignments: Assignment[];
   academicSession: string;
   setAcademicSession: (session: string) => void;
+  timetableVersion: string;
+  setTimetableVersion: (version: string) => void;
   isHydrated: boolean;
   isFetching: boolean;
   activeOperation: string | null;
@@ -124,6 +126,16 @@ export const useTimetableStore = create<TimetableStore>((set, get) => ({
       localStorage.setItem('timetable_academic_session', session);
     }
     set({ academicSession: session });
+  },
+  timetableVersion:
+    typeof window !== 'undefined'
+      ? localStorage.getItem('timetable_version') || 'Version-1'
+      : 'Version-1',
+  setTimetableVersion: (version: string) => {
+    if (typeof window !== 'undefined') {
+      localStorage.setItem('timetable_version', version);
+    }
+    set({ timetableVersion: version });
   },
   isHydrated: false,
   isFetching: false,

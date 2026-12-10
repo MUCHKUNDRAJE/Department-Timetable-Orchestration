@@ -120,9 +120,25 @@ const server = app.listen(PORT, async () => {
       ALTER TABLE classes ADD COLUMN IF NOT EXISTS batches JSONB DEFAULT '[]'::JSONB;
       ALTER TABLE subjects ADD COLUMN IF NOT EXISTS abbreviation TEXT;
       ALTER TABLE subjects ADD COLUMN IF NOT EXISTS credits INTEGER DEFAULT 3;
+      ALTER TABLE subjects ADD COLUMN IF NOT EXISTS requires_faculty BOOLEAN DEFAULT true;
       ALTER TABLE faculty ADD COLUMN IF NOT EXISTS roles JSONB DEFAULT '[]'::JSONB;
+      ALTER TABLE faculty ADD COLUMN IF NOT EXISTS contact_number TEXT DEFAULT '';
+      ALTER TABLE faculty ADD COLUMN IF NOT EXISTS email TEXT DEFAULT '';
+      ALTER TABLE faculty DROP CONSTRAINT IF EXISTS faculty_email_key;
+      DO $$ BEGIN
+        IF EXISTS (
+          SELECT 1 FROM information_schema.columns
+          WHERE table_name = 'faculty' AND column_name = 'email'
+        ) THEN
+          ALTER TABLE faculty ALTER COLUMN email DROP NOT NULL;
+        END IF;
+      END $$;
+      UPDATE faculty
+      SET designation = 'Professor'
+      WHERE designation IN ('Assistant Professor', 'Associate Professor', 'Professor & Dean', '')
+         OR designation IS NULL;
     `);
-    console.log('[DB] Verified database schema for is_recess, class_teacher_id, batches, abbreviation, credits, and faculty roles.');
+    console.log('[DB] Verified database schema for is_recess, class_teacher_id, batches, abbreviation, credits, requires_faculty, faculty roles, and contact_number.');
   } catch (err) {
     console.warn('[DB] Schema check notice:', err.message);
   }

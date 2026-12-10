@@ -36,6 +36,7 @@ import { Modal } from '@/components/ui/Modal';
 import { toast } from '@/lib/toast';
 import { calculateFacultyAllocatedHours } from '@/lib/conflict-checker';
 import { cn, getFacultyInitials, getSubjectInitials } from '@/lib/utils';
+import { parseClassroomExcel, parseFacultyExcel, parseLabExcel } from '@/lib/excel-import';
 
 type EntityTab = 'classes' | 'labs' | 'rooms' | 'faculty' | 'subjects';
 
@@ -104,6 +105,20 @@ export function DataManagementStudio() {
   const [apiError, setApiError] = useState<string | null>(null);
   const [isImportingExcel, setIsImportingExcel] = useState(false);
   const subjectExcelImportRef = useRef<HTMLInputElement>(null);
+
+  // Add & Upload Excel modal state
+  type UploadKind = 'classroom' | 'faculty' | 'lab';
+  interface UploadStatusState {
+    isUploading: boolean;
+    errors: string[];
+    summary: string | null;
+  }
+  const [isExcelUploadModalOpen, setIsExcelUploadModalOpen] = useState(false);
+  const [uploadStatus, setUploadStatus] = useState<Record<UploadKind, UploadStatusState>>({
+    classroom: { isUploading: false, errors: [], summary: null },
+    faculty: { isUploading: false, errors: [], summary: null },
+    lab: { isUploading: false, errors: [], summary: null },
+  });
 
 
   // Searchable form field states (Class Teacher combobox + Subjects search bar)
@@ -202,8 +217,9 @@ export function DataManagementStudio() {
         name: '',
         nickname: '',
         department: 'Artificial Intelligence & Data Science',
-        designation: 'Assistant Professor',
+        designation: 'Professor',
         roles: [],
+        contactNumber: '',
         email: '',
         maxWeeklyHours: 20,
         subjectIds: [],
@@ -509,6 +525,133 @@ export function DataManagementStudio() {
   };
 
 
+  const handleBulkExcelUpload = async (
+    kind: UploadKind,
+    e: React.ChangeEvent<HTMLInputElement>
+  ) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    e.target.value = '';
+
+    setUploadStatus((prev) => ({
+      ...prev,
+      [kind]: { isUploading: true, errors: [], summary: null },
+    }));
+
+    try {
+      let importedCount = 0;
+      let skippedCount = 0;
+
+      if (kind === 'classroom') {
+        const result = await parseClassroomExcel(file);
+        if (!result.valid) {
+          setUploadStatus((prev) => ({
+            ...prev,
+            classroom: { isUploading: false, errors: result.errors, summary: null },
+          }));
+          toast.error('Classroom Excel Validation Failed', result.errors[0]);
+          return;
+        }
+
+        const existingNames = new Set(rooms.map((r) => r.name.toLowerCase().trim()));
+        for (const rec of result.records) {
+          if (existingNames.has(rec.name.toLowerCase().trim())) {
+            skippedCount++;
+            continue;
+          }
+          await addRoom({
+            name: rec.name,
+            capacity: rec.capacity,
+            building: rec.building,
+            type: 'lecture',
+          });
+          existingNames.add(rec.name.toLowerCase().trim());
+          importedCount++;
+        }
+      } else if (kind === 'faculty') {
+        const result = await parseFacultyExcel(file);
+        if (!result.valid) {
+          setUploadStatus((prev) => ({
+            ...prev,
+            faculty: { isUploading: false, errors: result.errors, summary: null },
+          }));
+          toast.error('Faculty Excel Validation Failed', result.errors[0]);
+          return;
+        }
+
+        const existingNames = new Set(faculty.map((f) => f.name.toLowerCase().trim()));
+        for (const rec of result.records) {
+          if (existingNames.has(rec.name.toLowerCase().trim())) {
+            skippedCount++;
+            continue;
+          }
+          await addFaculty({
+            name: rec.name,
+            contactNumber: rec.contactNumber || '',
+            email: rec.email || '',
+            department: 'Artificial Intelligence & Data Science',
+            designation: 'Professor',
+            roles: [],
+            maxWeeklyHours: 20,
+            subjectIds: [],
+          });
+          existingNames.add(rec.name.toLowerCase().trim());
+          importedCount++;
+        }
+      } else {
+        const result = await parseLabExcel(file);
+        if (!result.valid) {
+          setUploadStatus((prev) => ({
+            ...prev,
+            lab: { isUploading: false, errors: result.errors, summary: null },
+          }));
+          toast.error('Lab Excel Validation Failed', result.errors[0]);
+          return;
+        }
+
+        const existingNames = new Set(labs.map((l) => l.name.toLowerCase().trim()));
+        for (const rec of result.records) {
+          if (existingNames.has(rec.name.toLowerCase().trim())) {
+            skippedCount++;
+            continue;
+          }
+          await addLab({
+            name: rec.name,
+            capacity: rec.capacity,
+            department: 'Artificial Intelligence & Data Science',
+            location: rec.location,
+          });
+          existingNames.add(rec.name.toLowerCase().trim());
+          importedCount++;
+        }
+      }
+
+      const label = kind === 'classroom' ? 'Classrooms' : kind === 'faculty' ? 'Faculty' : 'Labs';
+      const summary =
+        importedCount > 0
+          ? `Added ${importedCount} ${label.toLowerCase()}${skippedCount > 0 ? ` (${skippedCount} duplicate${skippedCount > 1 ? 's' : ''} skipped)` : ''}.`
+          : `All ${skippedCount} record${skippedCount === 1 ? '' : 's'} already exist.`;
+
+      setUploadStatus((prev) => ({
+        ...prev,
+        [kind]: { isUploading: false, errors: [], summary },
+      }));
+
+      if (importedCount > 0) {
+        toast.success(`${label} Imported`, summary);
+      } else {
+        toast.warning('No New Records', summary);
+      }
+    } catch (err: any) {
+      const msg = err.message || 'Failed to read or import Excel file.';
+      setUploadStatus((prev) => ({
+        ...prev,
+        [kind]: { isUploading: false, errors: [msg], summary: null },
+      }));
+      toast.error('Excel Upload Failed', msg);
+    }
+  };
+
   const tabs = [
     { id: 'classes' as EntityTab, label: 'Classes', count: classes.length, icon: Users },
     { id: 'labs' as EntityTab, label: 'Labs', count: labs.length, icon: FlaskConical },
@@ -706,6 +849,24 @@ export function DataManagementStudio() {
               </span>
             </label>
           )}
+
+          <Button
+            variant="secondary"
+            size="sm"
+            onClick={() => {
+              setUploadStatus({
+                classroom: { isUploading: false, errors: [], summary: null },
+                faculty: { isUploading: false, errors: [], summary: null },
+                lab: { isUploading: false, errors: [], summary: null },
+              });
+              setIsExcelUploadModalOpen(true);
+            }}
+            title="Upload Excel files for Classrooms, Faculty, or Labs"
+            className="gap-1.5 text-xs font-bold border-emerald-400 bg-emerald-50 text-emerald-800 hover:bg-emerald-100 hover:border-emerald-500"
+          >
+            <FileSpreadsheet className="w-3.5 h-3.5 text-emerald-700" />
+            Add & Upload Excel
+          </Button>
 
           <Button
             variant="primary"
@@ -959,7 +1120,15 @@ export function DataManagementStudio() {
                             </span>
                             <div>
                               <div className="font-bold text-foreground">{f.name}</div>
-                              <div className="text-[11px] text-muted font-mono">{f.email}</div>
+                              <div className="text-[11px] text-muted font-mono flex flex-wrap items-center gap-x-2">
+                                <span>{f.contactNumber || 'No contact number'}</span>
+                                {f.email && (
+                                  <>
+                                    <span>•</span>
+                                    <span>{f.email}</span>
+                                  </>
+                                )}
+                              </div>
                             </div>
                           </div>
                         </td>
@@ -1578,7 +1747,7 @@ export function DataManagementStudio() {
                       type="text"
                       value={formData.designation ?? ''}
                       onChange={(e) => setFormData({ ...formData, designation: e.target.value })}
-                      placeholder="e.g. Assistant Professor"
+                      placeholder="e.g. Professor"
                       className="w-full bg-surface border border-border rounded-xl px-3.5 py-2 text-sm text-foreground focus:ring-2 focus:ring-accent"
                     />
                   </div>
@@ -1671,16 +1840,31 @@ export function DataManagementStudio() {
                   </div>
                 </div>
 
-                <div>
-                  <label className="block text-xs font-bold text-foreground uppercase mb-1">
-                    Email
-                  </label>
-                  <input
-                    type="email"
-                    value={formData.email || ''}
-                    onChange={(e) => setFormData({ ...formData, email: e.target.value })}
-                    className="w-full bg-surface border border-border rounded-xl px-3.5 py-2 text-sm text-foreground focus:ring-2 focus:ring-accent"
-                  />
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <div>
+                    <label className="block text-xs font-bold text-foreground uppercase mb-1">
+                      Contact Number
+                    </label>
+                    <input
+                      type="tel"
+                      placeholder="e.g. +91 98765 43210"
+                      value={formData.contactNumber || ''}
+                      onChange={(e) => setFormData({ ...formData, contactNumber: e.target.value })}
+                      className="w-full bg-surface border border-border rounded-xl px-3.5 py-2 text-sm font-mono text-foreground focus:ring-2 focus:ring-accent"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-bold text-foreground uppercase mb-1">
+                      Email
+                    </label>
+                    <input
+                      type="email"
+                      placeholder="e.g. faculty@ycce.edu"
+                      value={formData.email || ''}
+                      onChange={(e) => setFormData({ ...formData, email: e.target.value })}
+                      className="w-full bg-surface border border-border rounded-xl px-3.5 py-2 text-sm text-foreground focus:ring-2 focus:ring-accent"
+                    />
+                  </div>
                 </div>
                 <div>
                   <div className="flex items-center justify-between mb-1.5">
@@ -2072,6 +2256,126 @@ export function DataManagementStudio() {
             </Button>
           </div>
         </form>
+      </Modal>
+
+      {/* Add & Upload Excel Modal */}
+      <Modal
+        isOpen={isExcelUploadModalOpen}
+        onClose={() => setIsExcelUploadModalOpen(false)}
+        title="Add & Upload Excel"
+        description="Upload Excel (.xlsx, .xls, .csv) files to automatically validate and add records to their respective lists."
+        maxWidth="2xl"
+      >
+        <div className="space-y-4">
+          {([
+            {
+              kind: 'classroom' as const,
+              title: '1. Classroom List',
+              headers: 'Class Name, Capacity, Location',
+              count: rooms.length,
+              targetLabel: 'Rooms / Halls',
+              icon: DoorOpen,
+            },
+            {
+              kind: 'faculty' as const,
+              title: '2. Faculty List',
+              headers: 'Sr. No., Name, Contact No., Email Id',
+              count: faculty.length,
+              targetLabel: 'Faculty',
+              icon: UserCheck,
+            },
+            {
+              kind: 'lab' as const,
+              title: '3. Lab List',
+              headers: 'Lab Name, Capacity, Location',
+              count: labs.length,
+              targetLabel: 'Labs',
+              icon: FlaskConical,
+            },
+          ]).map((cfg) => {
+            const Icon = cfg.icon;
+            const state = uploadStatus[cfg.kind];
+            return (
+              <div
+                key={cfg.kind}
+                className="p-4 rounded-xl border border-border bg-surface-subtle space-y-2.5"
+              >
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                  <div className="flex items-start gap-3 min-w-0">
+                    <div className="w-9 h-9 rounded-lg bg-primary/10 text-primary flex items-center justify-center shrink-0">
+                      <Icon className="w-4 h-4" />
+                    </div>
+                    <div className="min-w-0">
+                      <div className="flex items-center gap-2 flex-wrap">
+                        <h4 className="text-sm font-bold text-foreground">{cfg.title}</h4>
+                        <span className="text-[10px] font-mono font-semibold px-1.5 py-0.5 rounded bg-surface border border-border text-muted-foreground">
+                          {cfg.count} in {cfg.targetLabel}
+                        </span>
+                      </div>
+                      <p className="text-xs text-muted-foreground mt-0.5">
+                        Expected headers:{' '}
+                        <span className="font-mono font-semibold text-foreground">{cfg.headers}</span>
+                      </p>
+                    </div>
+                  </div>
+
+                  <label className="cursor-pointer shrink-0">
+                    <input
+                      type="file"
+                      accept=".xlsx,.xls,.csv,.ods"
+                      disabled={state.isUploading}
+                      onChange={(e) => handleBulkExcelUpload(cfg.kind, e)}
+                      className="hidden"
+                    />
+                    <span
+                      className={cn(
+                        'inline-flex items-center justify-center font-bold transition-all duration-150 border text-xs px-3 py-2 rounded-xl gap-1.5 shadow-xs select-none',
+                        state.isUploading
+                          ? 'border-emerald-300 bg-emerald-50 text-emerald-700 cursor-wait'
+                          : 'border-emerald-500 bg-emerald-600 text-white hover:bg-emerald-700'
+                      )}
+                    >
+                      <Upload className="w-3.5 h-3.5" />
+                      {state.isUploading ? 'Uploading...' : 'Upload Excel'}
+                    </span>
+                  </label>
+                </div>
+
+                {state.summary && (
+                  <div className="px-3 py-2 rounded-lg bg-emerald-50 border border-emerald-200 text-xs font-semibold text-emerald-800 flex items-center gap-2">
+                    <Check className="w-4 h-4 text-emerald-600 shrink-0" />
+                    <span>{state.summary}</span>
+                  </div>
+                )}
+
+                {state.errors.length > 0 && (
+                  <div className="px-3 py-2 rounded-lg bg-rose-50 border border-rose-200 text-xs text-rose-800 space-y-1">
+                    <div className="font-bold flex items-center gap-1.5 text-rose-700">
+                      <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
+                      <span>Validation Failed</span>
+                    </div>
+                    <ul className="list-disc pl-5 space-y-0.5">
+                      {state.errors.map((err, i) => (
+                        <li key={i}>{err}</li>
+                      ))}
+                    </ul>
+                  </div>
+                )}
+              </div>
+            );
+          })}
+
+          <div className="pt-2 border-t border-border flex items-center justify-end">
+            <Button
+              type="button"
+              variant="ghost"
+              size="md"
+              onClick={() => setIsExcelUploadModalOpen(false)}
+            >
+              Close
+            </Button>
+          </div>
+        </div>
       </Modal>
     </div>
   );

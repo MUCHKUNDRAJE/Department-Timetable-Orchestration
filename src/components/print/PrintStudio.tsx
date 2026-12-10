@@ -42,6 +42,9 @@ export function PrintStudio() {
   const faculty = useTimetableStore((s) => s.faculty);
   const subjects = useTimetableStore((s) => s.subjects);
   const assignments = useTimetableStore((s) => s.assignments);
+  const academicSession = useTimetableStore((s) => s.academicSession);
+  const timetableVersion = useTimetableStore((s) => s.timetableVersion);
+  const setTimetableVersion = useTimetableStore((s) => s.setTimetableVersion);
 
   const [selectedTargetId, setSelectedTargetId] = useState<string>(classes[0]?.id || '');
   const printSheetRef = useRef<HTMLDivElement>(null);
@@ -78,27 +81,27 @@ export function PrintStudio() {
   // Single Excel (.xlsx) Export Handler — mode-aware routing
   const handleExportSingleExcel = async () => {
     setIsExcelExporting(true);
-    const academicSession = undefined; // pulled from store inside each builder
+    const version = timetableVersion || 'Version-1';
 
     if (activeMode === 'ug') {
       const targetClass = currentEntity as CollegeClass;
       if (targetClass) {
-        await exportClassTimetableToExcel({ cls: targetClass, classes, facultyList: faculty, subjects, rooms, labs, assignments });
+        await exportClassTimetableToExcel({ cls: targetClass, classes, facultyList: faculty, subjects, rooms, labs, assignments, academicSession, version });
       }
     } else if (activeMode === 'lab') {
       const targetLab = currentEntity as typeof labs[0];
       if (targetLab) {
-        await exportLabTimetableToExcel({ lab: targetLab, classes, facultyList: faculty, subjects, rooms, labs, assignments });
+        await exportLabTimetableToExcel({ lab: targetLab, classes, facultyList: faculty, subjects, rooms, labs, assignments, academicSession, version });
       }
     } else if (activeMode === 'room') {
       const targetRoom = currentEntity as typeof rooms[0];
       if (targetRoom) {
-        await exportRoomTimetableToExcel({ room: targetRoom, classes, facultyList: faculty, subjects, rooms, labs, assignments });
+        await exportRoomTimetableToExcel({ room: targetRoom, classes, facultyList: faculty, subjects, rooms, labs, assignments, academicSession, version });
       }
     } else if (activeMode === 'faculty') {
       const targetFac = currentEntity as typeof faculty[0];
       if (targetFac) {
-        await exportFacultyTimetableToExcel({ fac: targetFac, classes, facultyList: faculty, subjects, rooms, labs, assignments });
+        await exportFacultyTimetableToExcel({ fac: targetFac, classes, facultyList: faculty, subjects, rooms, labs, assignments, academicSession, version });
       }
     }
     setIsExcelExporting(false);
@@ -107,14 +110,15 @@ export function PrintStudio() {
   // Bulk Excel (.xlsx Multi-Sheet Workbook) Export Handler — mode-aware routing
   const handleBulkExportExcel = async () => {
     setIsBulkExcelExporting(true);
+    const version = timetableVersion || 'Version-1';
     if (activeMode === 'ug') {
-      await exportAllClassesToExcel(classes, faculty, subjects, rooms, labs, assignments);
+      await exportAllClassesToExcel(classes, faculty, subjects, rooms, labs, assignments, academicSession, undefined, version);
     } else if (activeMode === 'lab') {
-      await exportAllLabsToExcel(labs, classes, faculty, subjects, rooms, assignments);
+      await exportAllLabsToExcel(labs, classes, faculty, subjects, rooms, assignments, academicSession, undefined, version);
     } else if (activeMode === 'room') {
-      await exportAllRoomsToExcel(rooms, classes, faculty, subjects, labs, assignments);
+      await exportAllRoomsToExcel(rooms, classes, faculty, subjects, labs, assignments, academicSession, undefined, version);
     } else if (activeMode === 'faculty') {
-      await exportAllFacultyToExcel(faculty, classes, subjects, rooms, labs, assignments);
+      await exportAllFacultyToExcel(faculty, classes, subjects, rooms, labs, assignments, academicSession, undefined, version);
     }
     setIsBulkExcelExporting(false);
   };
@@ -212,6 +216,19 @@ export function PrintStudio() {
           <span className="text-xs text-muted font-medium hidden sm:inline">
             ({currentList.length} total available)
           </span>
+          <div className="flex items-center gap-1.5 bg-surface-subtle px-2.5 py-1.5 rounded-xl border border-border">
+            <label htmlFor="print-version-input" className="text-[11px] font-bold text-muted-foreground whitespace-nowrap">
+              Version:
+            </label>
+            <input
+              id="print-version-input"
+              type="text"
+              value={timetableVersion}
+              onChange={(e) => setTimetableVersion(e.target.value)}
+              placeholder="Version-1"
+              className="w-24 bg-surface border border-border rounded-lg px-2 py-0.5 text-xs font-mono font-bold text-foreground focus:outline-none focus:border-primary"
+            />
+          </div>
         </div>
 
         {/* Action Controls */}

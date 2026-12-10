@@ -22,14 +22,14 @@ function toClass(r)      {
 }
 function toLab(r)        { return { id: r.id, name: r.name, capacity: r.capacity, department: r.department, location: r.location }; }
 function toRoom(r)       { return { id: r.id, name: r.name, capacity: r.capacity, building: r.building, type: r.type }; }
-function toSubject(r)    { return { id: r.id, name: r.name, code: r.code, abbreviation: r.abbreviation || undefined, type: r.type, credits: r.credits !== null && r.credits !== undefined ? Number(r.credits) : 3, color: r.color, department: r.department, semester: r.semester }; }
+function toSubject(r)    { return { id: r.id, name: r.name, code: r.code, abbreviation: r.abbreviation || undefined, type: r.type, credits: r.credits !== null && r.credits !== undefined ? Number(r.credits) : 3, color: r.color, department: r.department, semester: r.semester, requiresFaculty: r.requires_faculty !== undefined && r.requires_faculty !== null ? Boolean(r.requires_faculty) : true }; }
 function toFaculty(r, subjectIds = []) {
   let roles = [];
   if (Array.isArray(r.roles)) roles = r.roles;
   else if (typeof r.roles === 'string') {
     try { roles = JSON.parse(r.roles); } catch (_) { roles = []; }
   }
-  return { id: r.id, name: r.name, nickname: r.nickname, department: r.department, designation: r.designation, roles, email: r.email, maxWeeklyHours: r.max_weekly_hours, subjectIds };
+  return { id: r.id, name: r.name, nickname: r.nickname, department: r.department, designation: r.designation, roles, contactNumber: r.contact_number || '', email: r.email || '', maxWeeklyHours: r.max_weekly_hours, subjectIds };
 }
 function toAssignment(r) { return { id: r.id, day: r.day, startSlot: r.start_slot, duration: r.duration, targetType: r.target_type, targetId: r.target_id, classId: r.class_id, facultyId: r.faculty_id || '', subjectId: r.subject_id || '', roomId: r.room_id, labId: r.lab_id, labBatches: r.lab_batches || [], isRecess: Boolean(r.is_recess) }; }
 
@@ -82,9 +82,9 @@ router.post('/import', async (req, res, next) => {
     for (const f of faculty) {
       const validRoles = Array.isArray(f.roles) ? f.roles : [];
       await client.query(
-        `INSERT INTO faculty (id, name, nickname, department, designation, roles, email, max_weekly_hours)
-         VALUES ($1,$2,$3,$4,$5,$6,$7,$8) ON CONFLICT (id) DO NOTHING`,
-        [f.id, f.name, f.nickname ?? null, f.department, f.designation, JSON.stringify(validRoles), f.email, f.maxWeeklyHours ?? 20]
+        `INSERT INTO faculty (id, name, nickname, department, designation, roles, contact_number, email, max_weekly_hours)
+         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9) ON CONFLICT (id) DO NOTHING`,
+        [f.id, f.name, f.nickname ?? null, f.department, f.designation, JSON.stringify(validRoles), f.contactNumber ?? '', f.email ?? '', f.maxWeeklyHours ?? 20]
       );
     }
 
@@ -115,10 +115,11 @@ router.post('/import', async (req, res, next) => {
     // Insert subjects
     for (const s of subjects) {
       const parsedCredits = s.credits !== undefined && s.credits !== null ? Math.min(4, Math.max(1, parseInt(s.credits, 10) || 3)) : 3;
+      const parsedRequiresFaculty = s.requiresFaculty !== undefined ? Boolean(s.requiresFaculty) : true;
       await client.query(
-        `INSERT INTO subjects (id, name, code, abbreviation, type, credits, color, department, semester)
-         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9) ON CONFLICT (id) DO NOTHING`,
-        [s.id, s.name, s.code, s.abbreviation ?? null, s.type, parsedCredits, s.color, s.department, s.semester]
+        `INSERT INTO subjects (id, name, code, abbreviation, type, credits, color, department, semester, requires_faculty)
+         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10) ON CONFLICT (id) DO NOTHING`,
+        [s.id, s.name, s.code, s.abbreviation ?? null, s.type, parsedCredits, s.color, s.department, s.semester, parsedRequiresFaculty]
       );
     }
 

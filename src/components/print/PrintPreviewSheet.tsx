@@ -22,6 +22,7 @@ interface PrintPreviewSheetProps {
 export const PrintPreviewSheet = forwardRef<HTMLDivElement, PrintPreviewSheetProps>(
   ({ mode, targetId, classes, labs, rooms, facultyList, subjects, assignments }, ref) => {
     const storeAcademicSession = useTimetableStore((s) => s.academicSession);
+    const timetableVersion = useTimetableStore((s) => s.timetableVersion);
     const activeSession = storeAcademicSession || INSTITUTION_INFO.academicYear;
 
     // Determine Target Title, Subtitle and Type
@@ -81,29 +82,51 @@ export const PrintPreviewSheet = forwardRef<HTMLDivElement, PrintPreviewSheetPro
       return !!prev;
     };
 
-    // Extract subjects and faculty involved in this schedule
-    const usedSubjectIds = Array.from(
-      new Set(currentAssignments.map((a) => a.subjectId).filter((id): id is string => Boolean(id)))
-    );
+    // Extract subjects and faculty involved in this schedule (including all 4 lab batches)
+    const usedSubjectIdSet = new Set<string>();
+    currentAssignments.forEach((a) => {
+      if (a.subjectId) usedSubjectIdSet.add(a.subjectId);
+      if (a.labBatches) {
+        a.labBatches.forEach((b) => {
+          if (b.subjectId) usedSubjectIdSet.add(b.subjectId);
+        });
+      }
+    });
+    const usedSubjectIds = Array.from(usedSubjectIdSet);
     const activeSubjects = subjects.filter((s) => usedSubjectIds.includes(s.id));
     // If no assignments yet, show department subjects
     const displaySubjects = activeSubjects.length > 0 ? activeSubjects : subjects.slice(0, 8);
 
-    const usedFacultyIds = Array.from(
-      new Set(currentAssignments.map((a) => a.facultyId).filter((id): id is string => Boolean(id)))
-    );
+    const usedFacultyIdSet = new Set<string>();
+    currentAssignments.forEach((a) => {
+      if (a.facultyId) usedFacultyIdSet.add(a.facultyId);
+      if (a.labBatches) {
+        a.labBatches.forEach((b) => {
+          if (b.facultyId) usedFacultyIdSet.add(b.facultyId);
+        });
+      }
+    });
+    const usedFacultyIds = Array.from(usedFacultyIdSet);
     const activeFaculty = facultyList.filter((f) => usedFacultyIds.includes(f.id));
     const displayFaculty = activeFaculty.length > 0 ? activeFaculty : facultyList.slice(0, 8);
 
-    // Faculty hours map for the current schedule
+    // Faculty hours map for the current schedule (counting each assignment once per faculty)
     const facultyScheduleHours = new Map<string, number>();
     currentAssignments.forEach((a) => {
-      if (a.facultyId && !a.isRecess) {
-        facultyScheduleHours.set(
-          a.facultyId,
-          (facultyScheduleHours.get(a.facultyId) || 0) + (a.duration || 1)
-        );
+      if (a.isRecess) return;
+      const facIdsInAssignment = new Set<string>();
+      if (a.facultyId) facIdsInAssignment.add(a.facultyId);
+      if (a.labBatches) {
+        a.labBatches.forEach((b) => {
+          if (b.facultyId) facIdsInAssignment.add(b.facultyId);
+        });
       }
+      facIdsInAssignment.forEach((fid) => {
+        facultyScheduleHours.set(
+          fid,
+          (facultyScheduleHours.get(fid) || 0) + (a.duration || 1)
+        );
+      });
     });
 
     // Find assigned faculty for a subject
@@ -142,6 +165,12 @@ export const PrintPreviewSheet = forwardRef<HTMLDivElement, PrintPreviewSheetPro
               <p className="text-xs font-semibold text-slate-700 truncate">{INSTITUTION_INFO.department}</p>
               <div className="flex items-center gap-2.5 text-[10px] text-slate-500 font-mono mt-0.5">
                 <span>ACADEMIC SESSION: {activeSession}</span>
+                {timetableVersion && (
+                  <>
+                    <span>•</span>
+                    <span className="font-bold text-slate-700">VERSION: {timetableVersion}</span>
+                  </>
+                )}
               </div>
             </div>
           </div>
@@ -260,10 +289,10 @@ export const PrintPreviewSheet = forwardRef<HTMLDivElement, PrintPreviewSheetPro
                         const g2Subj = Array.from(new Set([initA3, initA4].filter(Boolean))).join('/');
                         const headerSubj = g1Subj === g2Subj ? g1Subj : `${g1Subj} / ${g2Subj}`;
 
-                        const facA1 = getFacultyInitials(facultyList.find((f) => f.id === bA1?.facultyId));
-                        const facA2 = getFacultyInitials(facultyList.find((f) => f.id === bA2?.facultyId));
-                        const facA3 = getFacultyInitials(facultyList.find((f) => f.id === bA3?.facultyId));
-                        const facA4 = getFacultyInitials(facultyList.find((f) => f.id === bA4?.facultyId));
+                        const facA1 = bA1?.facultyId ? getFacultyInitials(facultyList.find((f) => f.id === bA1.facultyId)) : '—';
+                        const facA2 = bA2?.facultyId ? getFacultyInitials(facultyList.find((f) => f.id === bA2.facultyId)) : '—';
+                        const facA3 = bA3?.facultyId ? getFacultyInitials(facultyList.find((f) => f.id === bA3.facultyId)) : '—';
+                        const facA4 = bA4?.facultyId ? getFacultyInitials(facultyList.find((f) => f.id === bA4.facultyId)) : '—';
 
                         const getCleanLabName = (labId?: string) => {
                           if (labId) {
@@ -320,8 +349,8 @@ export const PrintPreviewSheet = forwardRef<HTMLDivElement, PrintPreviewSheetPro
                       const room = rooms.find((r) => r.id === assignment.roomId);
                       const lab = labs.find((l) => l.id === assignment.labId);
 
-                      const subjectInitials = subj?.abbreviation || getSubjectInitials(subj);
-                      const facultyInitials = getFacultyInitials(fac);
+                      const subjectInitials = subj ? (subj.abbreviation || getSubjectInitials(subj)) : (fac ? getFacultyInitials(fac) : '—');
+                      const facultyInitials = assignment.facultyId && fac ? getFacultyInitials(fac) : '';
                       const venueDisplay = isLab
                         ? (lab?.name || 'Lab')
                         : (room?.name || lab?.name || 'Room');
@@ -330,7 +359,7 @@ export const PrintPreviewSheet = forwardRef<HTMLDivElement, PrintPreviewSheetPro
                         <td
                           key={`${day}-${slot.id}`}
                           colSpan={isLab ? 2 : 1}
-                          title={`${subj?.name} (${subj?.code}) | Faculty: ${fac?.name || 'Faculty'} | Venue: ${venueDisplay}${attendingClass ? ` | Class: ${attendingClass.name}` : ''}`}
+                          title={`${subj?.name} (${subj?.code}) | Faculty: ${fac?.name || 'No Faculty'} | Venue: ${venueDisplay}${attendingClass ? ` | Class: ${attendingClass.name}` : ''}`}
                           className={cn(
                             'p-1 border-r border-slate-300 last:border-r-0 align-middle',
                             isLab
@@ -355,11 +384,13 @@ export const PrintPreviewSheet = forwardRef<HTMLDivElement, PrintPreviewSheetPro
                               )}
                             </div>
 
-                            {/* Faculty Initials Badge + Full Room Name */}
+                            {/* Faculty Initials Badge (when assigned) + Full Room Name */}
                             <div className="flex items-center justify-center flex-col gap-0.5 text-[9px] text-slate-800 font-mono leading-tight px-0.5 flex-wrap">
-                              <span className="inline-flex items-center justify-center px-1.5 py-0.5 rounded bg-white text-indigo-950 font-bold border border-slate-300 shadow-2xs text-[8.5px] leading-none shrink-0">
-                                {facultyInitials}
-                              </span>
+                              {facultyInitials && (
+                                <span className="inline-flex items-center justify-center px-1.5 py-0.5 rounded bg-white text-indigo-950 font-bold border border-slate-300 shadow-2xs text-[8.5px] leading-none shrink-0">
+                                  {facultyInitials}
+                                </span>
+                              )}
                               <span className="text-slate-800 font-bold leading-tight break-words text-center text-[9px]">{venueDisplay}</span>
                             </div>
 
@@ -665,8 +696,8 @@ export const PrintPreviewSheet = forwardRef<HTMLDivElement, PrintPreviewSheetPro
                           <td className="py-1 text-slate-700">{hod.designation}</td>
                         </tr>
                         <tr>
-                          <td className="py-1 text-slate-500 font-semibold">Email:</td>
-                          <td className="py-1 font-mono text-slate-600 text-[8px] truncate max-w-[130px]">{hod.email}</td>
+                          <td className="py-1 text-slate-500 font-semibold">Contact:</td>
+                          <td className="py-1 font-mono text-slate-600 text-[8px] truncate max-w-[130px]">{hod.contactNumber || '—'}</td>
                         </tr>
                       </tbody>
                     </table>

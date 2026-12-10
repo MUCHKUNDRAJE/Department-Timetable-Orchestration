@@ -4,10 +4,13 @@ import React from 'react';
 import { TargetSelector } from '@/components/schedule/TargetSelector';
 import { ScheduleGrid } from '@/components/schedule/ScheduleGrid';
 import { SlotDrawer } from '@/components/schedule/SlotDrawer';
-import { Calendar, HelpCircle, ShieldCheck, Sparkles } from 'lucide-react';
-import { INSTITUTION_INFO } from '@/lib/constants';
+import { ShieldCheck, Tag } from 'lucide-react';
+import { useTimetableStore } from '@/lib/store';
 
 export default function SchedulePage() {
+  const timetableVersion = useTimetableStore((s) => s.timetableVersion);
+  const setTimetableVersion = useTimetableStore((s) => s.setTimetableVersion);
+
   return (
     <div className="space-y-2">
       {/* Page Title & Guidelines */}
@@ -27,9 +30,29 @@ export default function SchedulePage() {
           </p>
         </div>
 
-        <div className="flex items-center gap-2 text-xs text-muted font-medium bg-surface px-3 py-1.5 rounded-xl border border-border shrink-0">
-          <ShieldCheck className="w-4 h-4 text-emerald-600" />
-          <span>Auto Conflict Engine Active</span>
+        <div className="flex flex-wrap items-center gap-2 shrink-0">
+          <div className="flex items-center gap-2 bg-surface px-3 py-1.5 rounded-xl border border-border">
+            <Tag className="w-3.5 h-3.5 text-primary shrink-0" />
+            <label
+              htmlFor="timetable-version-input"
+              className="text-xs font-bold text-muted-foreground whitespace-nowrap"
+            >
+              Version:
+            </label>
+            <input
+              id="timetable-version-input"
+              type="text"
+              value={timetableVersion}
+              onChange={(e) => setTimetableVersion(e.target.value)}
+              placeholder="e.g. Version-1"
+              className="w-28 bg-surface-subtle border border-border rounded-lg px-2 py-0.5 text-xs font-mono font-bold text-foreground focus:outline-none focus:border-primary focus:ring-1 focus:ring-primary"
+            />
+          </div>
+
+          <div className="flex items-center gap-2 text-xs text-muted font-medium bg-surface px-3 py-1.5 rounded-xl border border-border">
+            <ShieldCheck className="w-4 h-4 text-emerald-600" />
+            <span>Auto Conflict Engine Active</span>
+          </div>
         </div>
       </div>
 

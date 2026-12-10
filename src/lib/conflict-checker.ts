@@ -1,4 +1,4 @@
-import { Assignment, CollegeClass, Day, Faculty, Lab, Room, Subject, ConflictCheckResult } from '@/types/timetable';
+import { Assignment, CollegeClass, Day, Faculty, Lab, LabBatch, Room, Subject, ConflictCheckResult } from '@/types/timetable';
 import { TIME_SLOTS } from './constants';
 
 export interface CheckConflictParams {
@@ -20,7 +20,35 @@ export interface CheckConflictParams {
     roomId?: string;
     labId?: string;
     classId?: string;
+    labBatches?: LabBatch[];
   };
+}
+
+/**
+ * Returns true if the given assignment involves the specified faculty member
+ * either as primary facultyId or inside any 4-batch labBatches entry.
+ */
+export function assignmentIncludesFaculty(a: Assignment, facultyId: string): boolean {
+  if (!facultyId || a.isRecess) return false;
+  if (a.facultyId === facultyId) return true;
+  if (a.labBatches && a.labBatches.length > 0) {
+    return a.labBatches.some((b) => b.facultyId === facultyId);
+  }
+  return false;
+}
+
+/**
+ * Returns true if the given assignment uses the specified lab facility
+ * either as target, primary labId, or inside any 4-batch labBatches entry.
+ */
+export function assignmentIncludesLab(a: Assignment, labId: string): boolean {
+  if (!labId || a.isRecess) return false;
+  if (a.targetType === 'lab' && a.targetId === labId) return true;
+  if (a.labId === labId) return true;
+  if (a.labBatches && a.labBatches.length > 0) {
+    return a.labBatches.some((b) => b.labId === labId);
+  }
+  return false;
 }
 
 /**
@@ -32,7 +60,7 @@ export function calculateFacultyAllocatedHours(
   excludeAssignmentId?: string
 ): number {
   return assignments
-    .filter((a) => !a.isRecess && a.facultyId === facultyId && a.id !== excludeAssignmentId)
+    .filter((a) => a.id !== excludeAssignmentId && assignmentIncludesFaculty(a, facultyId))
     .reduce((sum, a) => sum + (a.duration || 1), 0);
 }
 
@@ -117,11 +145,16 @@ export function checkAssignmentConflict(params: CheckConflictParams): ConflictCh
 
     const existingTimeDesc = `${TIME_SLOTS[existing.startSlot]?.shortLabel ?? existing.startSlot}`;
 
-    // 4. Double Booking Check for Faculty
-    if (item.facultyId && existing.facultyId === item.facultyId) {
+    // 4. Double Booking Check for Faculty (including all 4-batch lab entries)
+    if (item.facultyId && assignmentIncludesFaculty(existing, item.facultyId)) {
       const targetDesc = existingClass?.name || existingRoom?.name || existingLab?.name || 'another session';
+      const matchedBatch = existing.labBatches?.find((b) => b.facultyId === item.facultyId);
+      const batchSubj = matchedBatch?.subjectId
+        ? subjectList.find((s) => s.id === matchedBatch.subjectId)
+        : existingSubject;
+      const batchTag = matchedBatch ? ` (${matchedBatch.id})` : '';
       errors.push(
-        `Faculty Double-Booking: ${faculty?.name || 'Selected Faculty'} is already scheduled for ${existingSubject?.code || 'a session'} with ${targetDesc} at ${item.day} (${existingTimeDesc}).`
+        `Faculty Double-Booking: ${faculty?.name || 'Selected Faculty'} is already scheduled for ${batchSubj?.code || 'a session'}${batchTag} with ${targetDesc} at ${item.day} (${existingTimeDesc}).`
       );
     }
 
@@ -135,7 +168,7 @@ export function checkAssignmentConflict(params: CheckConflictParams): ConflictCh
           : roomList.find((r) => r.id === item.targetId)?.name;
 
       errors.push(
-        `Target Busy: ${entityName || 'This entity'} already has an active session (${existingSubject?.code} with ${existingFaculty?.name || 'Faculty'}) during this time on ${item.day}.`
+        `Target Busy: ${entityName || 'This entity'} already has an active session (${existingSubject?.code || 'Session'} with ${existingFaculty?.name || 'No Faculty'}) during this time on ${item.day}.`
       );
     }
 
@@ -147,8 +180,8 @@ export function checkAssignmentConflict(params: CheckConflictParams): ConflictCh
       );
     }
 
-    // 7. Cross-Entity Lab Conflict (If this class lab assigns a physical lab)
-    if (item.labId && (existing.labId === item.labId || (existing.targetType === 'lab' && existing.targetId === item.labId))) {
+    // 7. Cross-Entity Lab Conflict (including all 4-batch lab entries)
+    if (item.labId && assignmentIncludesLab(existing, item.labId)) {
       const lab = labList.find((l) => l.id === item.labId);
       errors.push(
         `Lab Collision: ${lab?.name || item.labId} is already reserved by ${existingClass?.name || 'another group'} at this time.`
@@ -185,11 +218,11 @@ export function getFacultyAvailabilityForSlot(
     const allocatedHours = calculateFacultyAllocatedHours(faculty.id, assignments, excludeAssignmentId);
     const wouldExceedHours = allocatedHours + duration > faculty.maxWeeklyHours;
 
-    // Check if double-booked
+    // Check if double-booked (either as primary facultyId or inside 4-batch labBatches)
     const conflictingAssignment = assignments.find((a) => {
       if (a.id === excludeAssignmentId) return false;
       if (a.day !== day) return false;
-      if (a.facultyId !== faculty.id) return false;
+      if (!assignmentIncludesFaculty(a, faculty.id)) return false;
       return isSlotOverlapping(startSlot, duration, a.startSlot, a.duration);
     });
 
@@ -200,8 +233,10 @@ export function getFacultyAvailabilityForSlot(
 
     if (conflictingAssignment) {
       const slotLabel = TIME_SLOTS[conflictingAssignment.startSlot]?.shortLabel ?? '';
-      const subjName = subjectList.find((s) => s.id === conflictingAssignment.subjectId)?.name || 'a session';
-      const subjCode = subjectList.find((s) => s.id === conflictingAssignment.subjectId)?.code || '';
+      const matchedBatch = conflictingAssignment.labBatches?.find((b) => b.facultyId === faculty.id);
+      const effectiveSubjId = matchedBatch?.subjectId || conflictingAssignment.subjectId;
+      const effectiveLabId = matchedBatch?.labId || conflictingAssignment.labId;
+      const subjCode = subjectList.find((s) => s.id === effectiveSubjId)?.code || '';
 
       // Determine class name
       let className = '';
@@ -217,8 +252,8 @@ export function getFacultyAvailabilityForSlot(
         venueName = labList.find((l) => l.id === conflictingAssignment.targetId)?.name || '';
       } else if (conflictingAssignment.targetType === 'room') {
         venueName = roomList.find((r) => r.id === conflictingAssignment.targetId)?.name || '';
-      } else if (conflictingAssignment.labId) {
-        venueName = labList.find((l) => l.id === conflictingAssignment.labId)?.name || '';
+      } else if (effectiveLabId) {
+        venueName = labList.find((l) => l.id === effectiveLabId)?.name || '';
       } else if (conflictingAssignment.roomId) {
         venueName = roomList.find((r) => r.id === conflictingAssignment.roomId)?.name || '';
       }
@@ -226,6 +261,7 @@ export function getFacultyAvailabilityForSlot(
       conflictReason = `Busy at ${slotLabel}`;
       const parts = [];
       if (subjCode) parts.push(subjCode);
+      if (matchedBatch) parts.push(`Batch ${matchedBatch.id}`);
       if (className) parts.push(className);
       if (venueName) parts.push(venueName);
       conflictDetail = parts.join(' · ');
@@ -322,15 +358,12 @@ export function getLabAvailabilityForSlot(
   facultyList: Faculty[] = []
 ) {
   return labList.map((lab) => {
-    // Find if any assignment on this day & slot is using this lab
+    // Find if any assignment on this day & slot is using this lab (including 4-batch labBatches)
     const conflictingAssignment = assignments.find((a) => {
       if (a.id === excludeAssignmentId) return false;
       if (a.day !== day) return false;
-      
-      const isThisLabUsed =
-        (a.targetType === 'lab' && a.targetId === lab.id) || a.labId === lab.id;
-      
-      if (!isThisLabUsed) return false;
+
+      if (!assignmentIncludesLab(a, lab.id)) return false;
       return isSlotOverlapping(startSlot, duration, a.startSlot, a.duration);
     });
 
@@ -340,8 +373,11 @@ export function getLabAvailabilityForSlot(
 
     if (conflictingAssignment) {
       const slotLabel = TIME_SLOTS[conflictingAssignment.startSlot]?.shortLabel ?? '';
-      const subj = subjectList.find((s) => s.id === conflictingAssignment.subjectId);
-      const fac = facultyList.find((f) => f.id === conflictingAssignment.facultyId);
+      const matchedBatch = conflictingAssignment.labBatches?.find((b) => b.labId === lab.id);
+      const effectiveSubjId = matchedBatch?.subjectId || conflictingAssignment.subjectId;
+      const effectiveFacId = matchedBatch?.facultyId || conflictingAssignment.facultyId;
+      const subj = subjectList.find((s) => s.id === effectiveSubjId);
+      const fac = facultyList.find((f) => f.id === effectiveFacId);
       
       let className = '';
       if (conflictingAssignment.targetType === 'class') {
@@ -353,6 +389,7 @@ export function getLabAvailabilityForSlot(
       conflictReason = `In use at ${slotLabel}`;
       const parts = [];
       if (subj?.code) parts.push(subj.code);
+      if (matchedBatch) parts.push(`Batch ${matchedBatch.id}`);
       if (className) parts.push(className);
       if (fac?.name) parts.push(`(${fac.name})`);
       conflictDetail = parts.join(' · ');

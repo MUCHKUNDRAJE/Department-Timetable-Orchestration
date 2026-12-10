@@ -201,10 +201,10 @@ export function ScheduleGrid() {
                       const g2Subj = Array.from(new Set([initA3, initA4].filter(Boolean))).join('/');
                       const headerSubj = g1Subj === g2Subj ? g1Subj : `${g1Subj} / ${g2Subj}`;
 
-                      const facA1 = getFacultyInitials(faculty.find((f) => f.id === bA1?.facultyId));
-                      const facA2 = getFacultyInitials(faculty.find((f) => f.id === bA2?.facultyId));
-                      const facA3 = getFacultyInitials(faculty.find((f) => f.id === bA3?.facultyId));
-                      const facA4 = getFacultyInitials(faculty.find((f) => f.id === bA4?.facultyId));
+                      const facA1 = bA1?.facultyId ? getFacultyInitials(faculty.find((f) => f.id === bA1.facultyId)) : '—';
+                      const facA2 = bA2?.facultyId ? getFacultyInitials(faculty.find((f) => f.id === bA2.facultyId)) : '—';
+                      const facA3 = bA3?.facultyId ? getFacultyInitials(faculty.find((f) => f.id === bA3.facultyId)) : '—';
+                      const facA4 = bA4?.facultyId ? getFacultyInitials(faculty.find((f) => f.id === bA4.facultyId)) : '—';
 
                       const getCleanLabName = (labId?: string) => {
                         if (labId) {
@@ -276,8 +276,16 @@ export function ScheduleGrid() {
                       );
                     }
 
-                    const subjectInitials = getSubjectInitials(assignedSubject);
-                    const facultyInitials = getFacultyInitials(assignedFaculty);
+                    const subjectInitials =
+                      assignment.subjectId && assignedSubject
+                        ? getSubjectInitials(assignedSubject)
+                        : assignedFaculty
+                        ? getFacultyInitials(assignedFaculty)
+                        : 'SUB';
+                    const facultyInitials =
+                      assignment.facultyId && assignedFaculty
+                        ? getFacultyInitials(assignedFaculty)
+                        : '';
                     const venueDisplay = isLab
                       ? (assignedLab ? getVenueDisplay(undefined, assignedLab) : 'Lab')
                       : getVenueDisplay(assignedRoom, assignedLab);
@@ -294,7 +302,7 @@ export function ScheduleGrid() {
                           whileHover={{ scale: 1.02, y: -1 }}
                           transition={{ duration: 0.15 }}
                           onClick={() => openSlotEditor(day, slot.id, assignment.duration, assignment.id)}
-                          title={`${assignedSubject?.name} (${assignedSubject?.code}) | Faculty: ${assignedFaculty?.name || 'Unassigned'} | Venue: ${assignedLab?.name || assignedRoom?.name || 'Classroom'}`}
+                          title={`${assignedSubject?.name || 'Faculty Allocation'} (${assignedSubject?.code || 'No Subject'}) | Faculty: ${assignedFaculty?.name || 'No Faculty'} | Venue: ${assignedLab?.name || assignedRoom?.name || 'Classroom'}`}
                           className={cn(
                             'w-full h-[84px] min-h-[84px] max-h-[84px] rounded-xl p-2 flex flex-col justify-between cursor-pointer border transition-all duration-150 relative group min-w-0 overflow-hidden select-none',
                             isLab
@@ -325,12 +333,14 @@ export function ScheduleGrid() {
                             </span>
                           </div>
 
-                          {/* Middle Row: Faculty Initials + Room No */}
+                          {/* Middle Row: Faculty Initials (if assigned) + Room No */}
                           <div className="my-auto flex items-center justify-between gap-1 font-mono text-[11px] font-bold text-foreground min-w-0">
-                            <div className="flex items-center gap-1 text-primary truncate">
-                              <User className="w-3 h-3 shrink-0 opacity-80" />
-                              <span className="truncate">{facultyInitials}</span>
-                            </div>
+                            {facultyInitials && (
+                              <div className="flex items-center gap-1 text-primary truncate">
+                                <User className="w-3 h-3 shrink-0 opacity-80" />
+                                <span className="truncate">{facultyInitials}</span>
+                              </div>
+                            )}
 
                             <div className="flex items-center gap-0.5 text-muted-foreground truncate text-[10px]">
                               <MapPin className="w-2.5 h-2.5 shrink-0 text-muted" />
@@ -340,7 +350,7 @@ export function ScheduleGrid() {
 
                           {/* Bottom Row: Full Subject Code & Class info */}
                           <div className="flex items-center justify-between text-[9px] text-muted font-mono border-t border-border/60 pt-0.5 min-w-0">
-                            <span className="truncate">{assignedSubject?.code || 'CODE'}</span>
+                            <span className="truncate">{assignedSubject?.code || (assignedFaculty ? 'FACULTY SLOT' : 'SESSION')}</span>
                             {selectedTargetType !== 'class' && attendingClass && (
                               <span className="text-primary font-bold truncate max-w-[65px]">
                                 {attendingClass.name.split(' ')[0]}

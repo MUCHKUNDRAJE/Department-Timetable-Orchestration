@@ -27,10 +27,38 @@ function toAssignment(row) {
   };
 }
 
-// ─── Overlap Formula ─────────────────────────────────────────────────
+// ─── Overlap & Lab Batch Helpers ────────────────────────────────────
 // max(startA, startB) < min(startA+durA, startB+durB)
 function overlaps(startA, durA, startB, durB) {
   return Math.max(startA, startB) < Math.min(startA + durA, startB + durB);
+}
+
+function parseLabBatches(raw) {
+  if (Array.isArray(raw)) return raw;
+  if (typeof raw === 'string') {
+    try {
+      const parsed = JSON.parse(raw);
+      return Array.isArray(parsed) ? parsed : [];
+    } catch (_) {
+      return [];
+    }
+  }
+  return [];
+}
+
+function assignmentIncludesFaculty(row, facId) {
+  if (!facId || row.is_recess) return false;
+  if (row.faculty_id === facId) return true;
+  const batches = parseLabBatches(row.lab_batches);
+  return batches.some((b) => b && b.facultyId === facId);
+}
+
+function assignmentIncludesLab(row, targetLabId) {
+  if (!targetLabId || row.is_recess) return false;
+  if (row.target_type === 'lab' && row.target_id === targetLabId) return true;
+  if (row.lab_id === targetLabId) return true;
+  const batches = parseLabBatches(row.lab_batches);
+  return batches.some((b) => b && b.labId === targetLabId);
 }
 
 // ─── Validators ─────────────────────────────────────────────────────
@@ -165,12 +193,16 @@ router.post('/check-conflict', async (req, res, next) => {
     }
 
     // Fetch faculty info
-    const facResult = await db.query('SELECT * FROM faculty WHERE id=$1', [facultyId]);
+    const facResult = facultyId
+      ? await db.query('SELECT * FROM faculty WHERE id=$1', [facultyId])
+      : { rows: [] };
     const faculty   = facResult.rows[0] || null;
     const maxWeeklyHours = faculty ? faculty.max_weekly_hours : 20;
 
     // Fetch subject info
-    const subjResult = await db.query('SELECT * FROM subjects WHERE id=$1', [subjectId]);
+    const subjResult = subjectId
+      ? await db.query('SELECT * FROM subjects WHERE id=$1', [subjectId])
+      : { rows: [] };
     const subject    = subjResult.rows[0] || null;
 
     // 2. Faculty teaching capability warning
@@ -184,19 +216,31 @@ router.post('/check-conflict', async (req, res, next) => {
       }
     }
 
-    // 3. Faculty weekly hours check
-    const hoursResult = await db.query(
-      `SELECT COALESCE(SUM(duration), 0) AS total
-       FROM assignments WHERE faculty_id=$1 ${excludeId ? 'AND id != $2' : ''}`,
-      excludeId ? [facultyId, excludeId] : [facultyId]
-    );
-    const currentHours  = parseInt(hoursResult.rows[0].total, 10);
-    const projectedHours = currentHours + duration;
-
-    if (faculty && projectedHours > maxWeeklyHours) {
-      errors.push(
-        `Weekly Hours Limit Exceeded: ${faculty.name} has currently allocated ${currentHours}/${maxWeeklyHours} hrs. Adding this ${duration}-hour slot would result in ${projectedHours} hrs (exceeding maximum allowance by ${projectedHours - maxWeeklyHours} hr).`
+    // 3. Faculty weekly hours check (including 4-batch lab_batches)
+    let currentHours = 0;
+    if (faculty) {
+      const hoursResult = await db.query(
+        `SELECT COALESCE(SUM(duration), 0) AS total
+         FROM assignments
+         WHERE COALESCE(is_recess, false) = false
+           AND (
+             faculty_id=$1
+             OR EXISTS (
+               SELECT 1 FROM jsonb_array_elements(COALESCE(lab_batches, '[]'::jsonb)) AS b
+               WHERE b->>'facultyId' = $1
+             )
+           )
+           ${excludeId ? 'AND id != $2' : ''}`,
+        excludeId ? [facultyId, excludeId] : [facultyId]
       );
+      currentHours = parseInt(hoursResult.rows[0].total, 10);
+      const projectedHours = currentHours + duration;
+
+      if (projectedHours > maxWeeklyHours) {
+        errors.push(
+          `Weekly Hours Limit Exceeded: ${faculty.name} has currently allocated ${currentHours}/${maxWeeklyHours} hrs. Adding this ${duration}-hour slot would result in ${projectedHours} hrs (exceeding maximum allowance by ${projectedHours - maxWeeklyHours} hr).`
+        );
+      }
     }
 
     // Fetch all other assignments on the same day
@@ -209,12 +253,14 @@ router.post('/check-conflict', async (req, res, next) => {
       excludeId ? [day, excludeId] : [day]
     );
 
+    const hasLabBatches = Array.isArray(labBatches) && labBatches.length > 0;
+
     for (const existing of otherResult.rows) {
       const doesOverlap = overlaps(startSlot, duration, existing.start_slot, existing.duration);
       if (!doesOverlap) continue;
 
-      // 4. Faculty double-booking
-      if (existing.faculty_id === facultyId) {
+      // 4. Faculty double-booking (skipped if 4-batch labBatches handles per-batch check below)
+      if (!hasLabBatches && facultyId && assignmentIncludesFaculty(existing, facultyId)) {
         errors.push(
           `Faculty Double-Booking: ${faculty?.name || 'Selected Faculty'} is already scheduled for ${existing.subject_code || 'a session'} at ${day} (slot ${existing.start_slot}).`
         );
@@ -223,7 +269,7 @@ router.post('/check-conflict', async (req, res, next) => {
       // 5. Target entity conflict
       if (existing.target_type === targetType && existing.target_id === targetId) {
         errors.push(
-          `Target Busy: This ${targetType} already has an active session (${existing.subject_code} with ${existing.faculty_name || 'Faculty'}) during this time on ${day}.`
+          `Target Busy: This ${targetType} already has an active session (${existing.subject_code || 'Session'} with ${existing.faculty_name || 'No Faculty'}) during this time on ${day}.`
         );
       }
 
@@ -236,8 +282,8 @@ router.post('/check-conflict', async (req, res, next) => {
         );
       }
 
-      // 7. Lab collision
-      if (labId && (existing.lab_id === labId || (existing.target_type === 'lab' && existing.target_id === labId))) {
+      // 7. Lab collision (skipped if 4-batch labBatches handles per-batch check below)
+      if (!hasLabBatches && labId && assignmentIncludesLab(existing, labId)) {
         const labRes = await db.query('SELECT name FROM labs WHERE id=$1', [labId]);
         const labName = labRes.rows[0]?.name || labId;
         errors.push(
@@ -247,7 +293,7 @@ router.post('/check-conflict', async (req, res, next) => {
     }
 
     // 8. 4-Batch Practical validation
-    if (labBatches && labBatches.length > 0) {
+    if (hasLabBatches) {
       const batchFacultyIds = labBatches.map((b) => b.facultyId).filter(Boolean);
       const batchLabIds     = labBatches.map((b) => b.labId).filter(Boolean);
 
@@ -273,15 +319,19 @@ router.post('/check-conflict', async (req, res, next) => {
         }
       }
 
-      // Check each batch faculty against existing assignments
+      // Check each batch faculty and lab against ALL existing overlapping assignments (including other lab_batches)
       for (const batch of labBatches) {
-        if (!batch.facultyId) continue;
-        for (const existing of otherResult.rows) {
-          if (!overlaps(startSlot, duration, existing.start_slot, existing.duration)) continue;
-          if (existing.faculty_id === batch.facultyId && existing.faculty_id !== facultyId) {
-            errors.push(
-              `Batch ${batch.id} Faculty Conflict: Faculty is double-booked at ${day} slot ${startSlot}.`
-            );
+        if (batch.facultyId) {
+          for (const existing of otherResult.rows) {
+            if (!overlaps(startSlot, duration, existing.start_slot, existing.duration)) continue;
+            if (assignmentIncludesFaculty(existing, batch.facultyId)) {
+              const facRes = await db.query('SELECT name FROM faculty WHERE id=$1', [batch.facultyId]);
+              const facName = facRes.rows[0]?.name || 'Faculty';
+              errors.push(
+                `Batch ${batch.id} Faculty Conflict: ${facName} is double-booked at ${day} slot ${startSlot}.`
+              );
+              break;
+            }
           }
         }
 
@@ -289,13 +339,11 @@ router.post('/check-conflict', async (req, res, next) => {
         if (batch.labId) {
           for (const existing of otherResult.rows) {
             if (!overlaps(startSlot, duration, existing.start_slot, existing.duration)) continue;
-            if (
-              (existing.lab_id === batch.labId || (existing.target_type === 'lab' && existing.target_id === batch.labId)) &&
-              batch.labId !== labId
-            ) {
+            if (assignmentIncludesLab(existing, batch.labId)) {
               const labRes  = await db.query('SELECT name FROM labs WHERE id=$1', [batch.labId]);
               const labName = labRes.rows[0]?.name || batch.labId;
               errors.push(`Batch ${batch.id} Lab Conflict: ${labName} is already reserved at this time.`);
+              break;
             }
           }
         }

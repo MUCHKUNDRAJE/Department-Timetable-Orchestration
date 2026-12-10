@@ -53,6 +53,7 @@ export interface Subject {
   color: string;
   department: string;
   semester: number;
+  requiresFaculty?: boolean; // false for non-faculty subjects (self-study, library, mentoring, etc.)
 }
 
 export interface Faculty {
@@ -62,7 +63,8 @@ export interface Faculty {
   department: string;
   designation: string; // Academic designation (e.g. Professor, Assistant Professor)
   roles?: string[]; // Special roles e.g. ['Timetable Incharge', 'Head of Department (HOD)']
-  email: string;
+  contactNumber: string;
+  email?: string;
   maxWeeklyHours: number; // default 20
   subjectIds: string[]; // subjects taught
 }
