@@ -120,6 +120,13 @@ async function buildClassWorksheet(workbook: ExcelJS.Workbook, params: BuildShee
         }
       });
     }
+    if (a.multiSubjects) {
+      a.multiSubjects.forEach((m) => {
+        if (m.subjectId && !usedSubjectIdsOrdered.includes(m.subjectId)) {
+          usedSubjectIdsOrdered.push(m.subjectId);
+        }
+      });
+    }
   });
   // Also seed with semester subjects so the legend table gets consistent colors
   subjects
@@ -450,8 +457,12 @@ async function buildClassWorksheet(workbook: ExcelJS.Workbook, params: BuildShee
             }
             return 'CT-LAB';
           };
-          const lab1 = getLabName(bA1?.labId);
-          const lab2 = getLabName(bA3?.labId);
+          const labA1 = getLabName(bA1?.labId);
+          const labA2 = getLabName(bA2?.labId);
+          const labA3 = getLabName(bA3?.labId);
+          const labA4 = getLabName(bA4?.labId);
+          const lab1 = Array.from(new Set([labA1, labA2])).join('/');
+          const lab2 = Array.from(new Set([labA3, labA4])).join('/');
           roomText = lab1 === lab2 ? `[${lab1}]` : `[${lab1}]/[${lab2}]`;
         } else {
           const subj = subjects.find((s) => s.id === assignment.subjectId);
@@ -498,7 +509,54 @@ async function buildClassWorksheet(workbook: ExcelJS.Workbook, params: BuildShee
         return;
       }
 
-      // 3. Regular 1-Hour Lecture
+      // 3. Regular 1-Hour Lecture or Multi-Subject Mode (1 Hr)
+      if (assignment && assignment.multiSubjects && assignment.multiSubjects.length > 0) {
+        const msEntries = assignment.multiSubjects.map((m) => {
+          const s = subjects.find((item) => item.id === m.subjectId);
+          const f = m.facultyId ? facultyList.find((item) => item.id === m.facultyId) : undefined;
+          const r = m.roomId ? rooms.find((item) => item.id === m.roomId) : undefined;
+          return {
+            abbr: s?.abbreviation || getSubjectInitials(s),
+            fac: f ? getFacultyInitials(f) : '',
+            room: r ? r.name : '',
+          };
+        });
+
+        const subAbbr = msEntries.map((e) => e.abbr).join(' / ');
+        const facAbbr = Array.from(new Set(msEntries.map((e) => e.fac).filter(Boolean))).join(' / ') || '';
+        const roomNames = Array.from(new Set(msEntries.map((e) => e.room).filter(Boolean))).join(' / ');
+        const roomText = roomNames ? `[${roomNames}]` : '';
+
+        const primarySubId = assignment.multiSubjects[0]?.subjectId;
+        const subjectArgb = (primarySubId && subjectColorMap.get(primarySubId)) || COLORS.LIGHT_BLUE;
+        const subjectArgbLight = lightenArgb(subjectArgb);
+
+        styleCell(`${colLetter}${r1}`, {
+          value: subAbbr,
+          font: { size: 10, bold: true },
+          fill: { type: 'pattern', pattern: 'solid', fgColor: { argb: subjectArgb } },
+          alignment: { vertical: 'middle', horizontal: 'center', wrapText: true },
+          border: THIN_BORDER,
+        });
+
+        styleCell(`${colLetter}${r2}`, {
+          value: facAbbr,
+          font: { size: 9.5, bold: true },
+          fill: { type: 'pattern', pattern: 'solid', fgColor: { argb: subjectArgbLight } },
+          alignment: { vertical: 'middle', horizontal: 'center', wrapText: true },
+          border: THIN_BORDER,
+        });
+
+        styleCell(`${colLetter}${r3}`, {
+          value: roomText,
+          font: { size: 9, bold: true },
+          fill: { type: 'pattern', pattern: 'solid', fgColor: { argb: subjectArgbLight } },
+          alignment: { vertical: 'middle', horizontal: 'center', wrapText: true },
+          border: THIN_BORDER,
+        });
+        return;
+      }
+
       if (assignment) {
         const subj = subjects.find((s) => s.id === assignment.subjectId);
         const fac = facultyList.find((f) => f.id === assignment.facultyId);
@@ -615,6 +673,13 @@ async function buildClassWorksheet(workbook: ExcelJS.Workbook, params: BuildShee
         }
       });
     }
+    if (a.multiSubjects) {
+      a.multiSubjects.forEach((m) => {
+        if (m.subjectId && !usedSubjectIds.includes(m.subjectId)) {
+          usedSubjectIds.push(m.subjectId);
+        }
+      });
+    }
   });
 
   // Only show subjects actually used in this class's assignments (not all semester subjects)
@@ -624,9 +689,12 @@ async function buildClassWorksheet(workbook: ExcelJS.Workbook, params: BuildShee
     const isLab = s.type === 'lab' || s.name.toLowerCase().includes('lab');
 
     // Find theory faculty assigned
-    const theoryAssignment = classAssignments.find((a) => a.subjectId === s.id);
+    const theoryAssignment = classAssignments.find(
+      (a) => a.subjectId === s.id || a.multiSubjects?.some((m) => m.subjectId === s.id)
+    );
+    const msEntryForSubj = theoryAssignment?.multiSubjects?.find((m) => m.subjectId === s.id);
     const theoryFaculty = theoryAssignment
-      ? facultyList.find((f) => f.id === theoryAssignment.facultyId)
+      ? facultyList.find((f) => f.id === (msEntryForSubj?.facultyId || theoryAssignment.facultyId))
       : facultyList.find((f) => f.subjectIds.includes(s.id));
 
     // Find batch lab assignments if any
@@ -1187,7 +1255,12 @@ interface BuildRoomSheetParams {
 async function buildRoomWorksheet(workbook: ExcelJS.Workbook, params: BuildRoomSheetParams): Promise<ExcelJS.Worksheet> {
   const { room, classes, facultyList, subjects, assignments, academicSession = '', version = 'Version-1' } = params;
 
-  const roomAssignments = assignments.filter((a) => a.roomId === room.id || (a.targetType === 'room' && a.targetId === room.id));
+  const roomAssignments = assignments.filter(
+    (a) =>
+      a.roomId === room.id ||
+      (a.targetType === 'room' && a.targetId === room.id) ||
+      Boolean(a.multiSubjects?.some((m) => m.roomId === room.id))
+  );
 
   const sheetName = `Room ${room.name}`.replace(/[\\/*?:[\]]/g, '').slice(0, 31);
   const ws = workbook.addWorksheet(sheetName, {
@@ -1384,7 +1457,8 @@ async function buildFacultyWorksheet(workbook: ExcelJS.Workbook, params: BuildFa
   const facAssignments = assignments.filter(
     (a) =>
       a.facultyId === fac.id ||
-      Boolean(a.labBatches && a.labBatches.some((b) => b.facultyId === fac.id))
+      Boolean(a.labBatches && a.labBatches.some((b) => b.facultyId === fac.id)) ||
+      Boolean(a.multiSubjects && a.multiSubjects.some((m) => m.facultyId === fac.id))
   );
 
   const sheetName = fac.name.replace(/[\\/*?:[\]]/g, '').slice(0, 31) || 'Faculty';
@@ -1491,9 +1565,14 @@ async function buildFacultyWorksheet(workbook: ExcelJS.Workbook, params: BuildFa
       if (assignment) {
         const isLab = assignment.duration === 2;
         const nextColLetter = slotCols3[slotIdx + 1] || colLetter;
-        const subj = subjects.find((s) => s.id === assignment.subjectId);
-        const room = rooms.find((r) => r.id === assignment.roomId);
-        const lab = labs.find((l) => l.id === assignment.labId);
+        const matchedBatch = assignment.labBatches?.find((b) => b.facultyId === fac.id);
+        const matchedMulti = assignment.multiSubjects?.find((m) => m.facultyId === fac.id);
+        const effectiveSubjId = matchedBatch?.subjectId || matchedMulti?.subjectId || assignment.subjectId;
+        const effectiveRoomId = matchedMulti?.roomId || assignment.roomId;
+        const effectiveLabId = matchedBatch?.labId || assignment.labId;
+        const subj = subjects.find((s) => s.id === effectiveSubjId);
+        const room = rooms.find((r) => r.id === effectiveRoomId);
+        const lab = labs.find((l) => l.id === effectiveLabId);
         const attendingClass = classes.find((c) => c.id === (assignment.targetType === 'class' ? assignment.targetId : assignment.classId));
 
         const subAbbr = subj?.abbreviation || getSubjectInitials(subj) || '—';

@@ -31,7 +31,7 @@ function toFaculty(r, subjectIds = []) {
   }
   return { id: r.id, name: r.name, nickname: r.nickname, department: r.department, designation: r.designation, roles, contactNumber: r.contact_number || '', email: r.email || '', maxWeeklyHours: r.max_weekly_hours, subjectIds };
 }
-function toAssignment(r) { return { id: r.id, day: r.day, startSlot: r.start_slot, duration: r.duration, targetType: r.target_type, targetId: r.target_id, classId: r.class_id, facultyId: r.faculty_id || '', subjectId: r.subject_id || '', roomId: r.room_id, labId: r.lab_id, labBatches: r.lab_batches || [], isRecess: Boolean(r.is_recess) }; }
+function toAssignment(r) { return { id: r.id, day: r.day, startSlot: r.start_slot, duration: r.duration, targetType: r.target_type, targetId: r.target_id, classId: r.class_id, facultyId: r.faculty_id || '', subjectId: r.subject_id || '', roomId: r.room_id, labId: r.lab_id, labBatches: r.lab_batches || [], multiSubjects: r.multi_subjects || [], isRecess: Boolean(r.is_recess) }; }
 
 // ─── GET /api/data/export ────────────────────────────────────────────
 router.get('/export', async (req, res, next) => {
@@ -138,8 +138,8 @@ router.post('/import', async (req, res, next) => {
       await client.query(
         `INSERT INTO assignments
            (id, day, start_slot, duration, target_type, target_id, class_id,
-            faculty_id, subject_id, room_id, lab_id, lab_batches, is_recess)
-         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13) ON CONFLICT (id) DO NOTHING`,
+            faculty_id, subject_id, room_id, lab_id, lab_batches, multi_subjects, is_recess)
+         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14) ON CONFLICT (id) DO NOTHING`,
         [
           a.id, a.day, a.startSlot, a.duration, a.targetType, a.targetId,
           a.classId ?? null,
@@ -147,6 +147,7 @@ router.post('/import', async (req, res, next) => {
           a.isRecess ? null : (a.subjectId || null),
           a.roomId ?? null, a.labId ?? null,
           JSON.stringify(a.labBatches ?? []),
+          JSON.stringify(a.isRecess ? [] : (a.multiSubjects ?? [])),
           Boolean(a.isRecess),
         ]
       );

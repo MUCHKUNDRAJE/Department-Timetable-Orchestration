@@ -36,7 +36,7 @@ import {
   assignmentIncludesLab,
 } from '@/lib/conflict-checker';
 import { getFacultyInitials } from '@/lib/utils';
-import { LabBatch } from '@/types/timetable';
+import { LabBatch, MultiSubjectSlotItem } from '@/types/timetable';
 
 type BatchKey = 'A1' | 'A2' | 'A3' | 'A4';
 const BATCH_KEYS: BatchKey[] = ['A1', 'A2', 'A3', 'A4'];
@@ -46,6 +46,19 @@ interface BatchData {
   subjectId: string;
   labId: string;
 }
+
+interface MultiSubjectFormData {
+  subjectId: string;
+  facultyId: string;
+  roomId: string;
+}
+
+const MULTI_SUBJECT_COLORS = [
+  { badge: 'bg-indigo-600 text-white', border: 'border-indigo-200 hover:border-indigo-400', bg: 'bg-indigo-50/40' },
+  { badge: 'bg-violet-600 text-white', border: 'border-violet-200 hover:border-violet-400', bg: 'bg-violet-50/40' },
+  { badge: 'bg-sky-600 text-white', border: 'border-sky-200 hover:border-sky-400', bg: 'bg-sky-50/40' },
+  { badge: 'bg-emerald-600 text-white', border: 'border-emerald-200 hover:border-emerald-400', bg: 'bg-emerald-50/40' },
+];
 
 const BATCH_COLORS: Record<BatchKey, { badge: string; border: string; bg: string; title: string }> = {
   A1: {
@@ -92,7 +105,7 @@ export function SlotDrawer() {
   const deleteAssignment = useTimetableStore((s) => s.deleteAssignment);
 
   // Form local state
-  const [sessionType, setSessionType] = useState<'lecture' | 'lab' | 'non_faculty' | 'recess'>('lecture');
+  const [sessionType, setSessionType] = useState<'lecture' | 'lab' | 'multi_subject' | 'non_faculty' | 'recess'>('lecture');
   const [facultyId, setFacultyId] = useState('');
   const [subjectId, setSubjectId] = useState('');
   const [duration, setDuration] = useState<1 | 2>(1);
@@ -112,6 +125,15 @@ export function SlotDrawer() {
     A4: { facultyId: '', subjectId: '', labId: '' },
   });
   const [sameSubjectForAllBatches, setSameSubjectForAllBatches] = useState(true);
+
+  // Multi-Subject Mode state (1-hour slot, 2 to 4 parallel subjects, subject-based)
+  const [multiSubjectCount, setMultiSubjectCount] = useState<2 | 3 | 4>(2);
+  const [multiSubjectItems, setMultiSubjectItems] = useState<MultiSubjectFormData[]>([
+    { subjectId: '', facultyId: '', roomId: '' },
+    { subjectId: '', facultyId: '', roomId: '' },
+    { subjectId: '', facultyId: '', roomId: '' },
+    { subjectId: '', facultyId: '', roomId: '' },
+  ]);
 
   const isOpen = !!activeSlotEditor?.isOpen;
   const day = activeSlotEditor?.day || 'Mon';
@@ -136,6 +158,8 @@ export function SlotDrawer() {
 
         if (existing.duration === 2) {
           setSessionType('lab');
+        } else if (existing.multiSubjects && existing.multiSubjects.length > 0) {
+          setSessionType('multi_subject');
         } else if (!existing.facultyId && existing.subjectId) {
           setSessionType('non_faculty');
         } else {
@@ -204,6 +228,28 @@ export function SlotDrawer() {
             A4: { facultyId: '', subjectId: effectiveSubjectId, labId: labs[3]?.id || labs[0]?.id || '' },
           });
           setSameSubjectForAllBatches(true);
+        }
+
+        if (existing.multiSubjects && existing.multiSubjects.length > 0) {
+          const loadedCount = Math.min(4, Math.max(2, existing.multiSubjects.length)) as 2 | 3 | 4;
+          setMultiSubjectCount(loadedCount);
+          const padded: MultiSubjectFormData[] = [0, 1, 2, 3].map((idx) => {
+            const item = existing.multiSubjects?.[idx];
+            return {
+              subjectId: item?.subjectId || '',
+              facultyId: item?.facultyId || '',
+              roomId: item?.roomId || '',
+            };
+          });
+          setMultiSubjectItems(padded);
+        } else {
+          setMultiSubjectCount(2);
+          setMultiSubjectItems([
+            { subjectId: effectiveSubjectId, facultyId: effectiveFacultyId, roomId: existing.roomId || '' },
+            { subjectId: '', facultyId: '', roomId: '' },
+            { subjectId: '', facultyId: '', roomId: '' },
+            { subjectId: '', facultyId: '', roomId: '' },
+          ]);
         }
         return;
       }
@@ -331,9 +377,19 @@ export function SlotDrawer() {
       A4: { facultyId: '', subjectId: '', labId: '' },
     };
 
+    // Smart paired-lab pre-population: if fewer than 4 free labs, pair A1/A2 and A3/A4 safely
+    const pairLabsForBatches = (): (typeof freeLabs[0] | undefined)[] => {
+      if (freeLabs.length >= 4) return [freeLabs[0], freeLabs[1], freeLabs[2], freeLabs[3]];
+      if (freeLabs.length === 3) return [freeLabs[0], freeLabs[0], freeLabs[1], freeLabs[2]];
+      if (freeLabs.length === 2) return [freeLabs[0], freeLabs[0], freeLabs[1], freeLabs[1]];
+      if (freeLabs.length === 1) return [freeLabs[0], freeLabs[0], undefined, undefined];
+      return [undefined, undefined, undefined, undefined];
+    };
+    const assignedFreeLabs = pairLabsForBatches();
+
     BATCH_KEYS.forEach((bKey, idx) => {
       const fac = orderedFreeFaculties2hr[idx];
-      const lab = freeLabs[idx];
+      const lab = assignedFreeLabs[idx];
 
       populatedBatches[bKey] = {
         facultyId: fac?.id || '',
@@ -344,6 +400,33 @@ export function SlotDrawer() {
 
     setBatches(populatedBatches);
     setSameSubjectForAllBatches(true);
+
+    // 6. Smart Multi-Subject Mode pre-population (1-hr, 2-4 parallel subjects)
+    const freeRoomsList = rooms.filter((r) => {
+      return !assignments.some(
+        (a) =>
+          a.day === day &&
+          ((a.targetType === 'room' && a.targetId === r.id) || a.roomId === r.id || a.multiSubjects?.some((m) => m.roomId === r.id)) &&
+          Math.max(startSlot, a.startSlot) < Math.min(startSlot + 1, a.startSlot + a.duration)
+      );
+    });
+    const msSubjectsPool = finalLectureSubjects.length > 0 ? finalLectureSubjects : subjectList;
+    const usedMsFacs = new Set<string>();
+    const initialMultiItems: MultiSubjectFormData[] = [0, 1, 2, 3].map((idx) => {
+      const subj = msSubjectsPool[idx] || msSubjectsPool[0];
+      const fac =
+        availableFaculties1hr.find((f) => !usedMsFacs.has(f.id) && subj?.id && f.subjectIds?.includes(subj.id)) ||
+        availableFaculties1hr.find((f) => !usedMsFacs.has(f.id));
+      if (fac) usedMsFacs.add(fac.id);
+      const rm = freeRoomsList[idx];
+      return {
+        subjectId: subj?.id || '',
+        facultyId: fac?.id || '',
+        roomId: rm?.id || '',
+      };
+    });
+    setMultiSubjectCount(2);
+    setMultiSubjectItems(initialMultiItems);
   }, [isOpen, assignmentId, assignments, selectedTargetType, selectedTargetId, rooms, labs, classes, day, startSlot, subjectList, facultyList, activeSlotEditor]);
 
   // Current Target Name
@@ -583,6 +666,77 @@ export function SlotDrawer() {
     }));
   };
 
+  const updateMultiSubjectField = (
+    idx: number,
+    field: keyof MultiSubjectFormData,
+    value: string
+  ) => {
+    setMultiSubjectItems((prev) =>
+      prev.map((item, i) => (i === idx ? { ...item, [field]: value } : item))
+    );
+  };
+
+  const getMultiSubjectFacultyOptions = (entrySubjectId: string) => {
+    const noneOption = {
+      value: '',
+      label: 'None (Optional)',
+      code: '—',
+      subLabel: 'Schedule without faculty',
+      isAvailable: true,
+    };
+
+    const facOptions = facultyAvailability.map(
+      ({ faculty, isAvailable, allocatedHours, maxHours, conflictReason, conflictDetail }) => {
+        const isMapped = entrySubjectId ? Boolean(faculty.subjectIds?.includes(entrySubjectId)) : false;
+        return {
+          value: faculty.id,
+          label: faculty.name,
+          code: faculty.nickname || getFacultyInitials(faculty),
+          subLabel: `${faculty.designation}${isMapped ? ' • Mapped' : ''}`,
+          isAvailable,
+          disabled: !isAvailable,
+          disabledReason: conflictReason,
+          disabledDetail: conflictDetail,
+          badge: `${allocatedHours}/${maxHours}h`,
+          isMapped,
+        };
+      }
+    );
+
+    if (entrySubjectId) {
+      facOptions.sort((a, b) => {
+        if (a.isMapped && !b.isMapped) return -1;
+        if (!a.isMapped && b.isMapped) return 1;
+        return 0;
+      });
+    }
+
+    return [noneOption, ...facOptions];
+  };
+
+  const multiSubjectRoomOptions = useMemo(() => {
+    return [
+      {
+        value: '',
+        label: 'No Room / Unassigned',
+        code: '—',
+        subLabel: 'Optional classroom',
+        isAvailable: true,
+      },
+      ...roomAvailability.map(({ room, isAvailable, conflictReason, conflictDetail }) => ({
+        value: room.id,
+        label: room.name,
+        code: room.building || 'Room',
+        subLabel: `${room.capacity} seats capacity`,
+        isAvailable,
+        disabled: !isAvailable,
+        disabledReason: conflictReason,
+        disabledDetail: conflictDetail,
+        badge: `${room.capacity} Seats`,
+      })),
+    ];
+  }, [roomAvailability]);
+
   // Allocate by Subject (supports non-faculty subjects & preserves user's manual faculty choice)
   const handleSubjectChange = (newSubjectId: string) => {
     setSubjectId(newSubjectId);
@@ -754,7 +908,7 @@ export function SlotDrawer() {
 
   // Run Conflict Check for 1-hr lecture / non-faculty subject mode
   const conflictResult = useMemo(() => {
-    if (duration === 2 || sessionType === 'recess') {
+    if (duration === 2 || sessionType === 'recess' || sessionType === 'multi_subject') {
       return {
         hasConflict: false,
         canBook: true,
@@ -875,21 +1029,36 @@ export function SlotDrawer() {
       }
     });
 
-    // 5. Check for duplicate lab assignment across batches in this 2hr slot
-    const labBatchMap: Record<string, BatchKey[]> = {};
-    BATCH_KEYS.forEach((bKey) => {
+    // 5. Check for lab conflicts across non-paired batches (A1 & A2 can share; A3 & A4 can share)
+    const labPair1Map: Record<string, BatchKey[]> = {};
+    const labPair2Map: Record<string, BatchKey[]> = {};
+    (['A1', 'A2'] as BatchKey[]).forEach((bKey) => {
       const lId = batches[bKey].labId;
       if (lId) {
-        if (!labBatchMap[lId]) labBatchMap[lId] = [];
-        labBatchMap[lId].push(bKey);
+        if (!labPair1Map[lId]) labPair1Map[lId] = [];
+        labPair1Map[lId].push(bKey);
+      }
+    });
+    (['A3', 'A4'] as BatchKey[]).forEach((bKey) => {
+      const lId = batches[bKey].labId;
+      if (lId) {
+        if (!labPair2Map[lId]) labPair2Map[lId] = [];
+        labPair2Map[lId].push(bKey);
       }
     });
 
-    Object.entries(labBatchMap).forEach(([lId, assignedBatchKeys]) => {
-      if (assignedBatchKeys.length > 1) {
+    const allAssignedLabIds = Array.from(
+      new Set([...Object.keys(labPair1Map), ...Object.keys(labPair2Map)])
+    );
+    allAssignedLabIds.forEach((lId) => {
+      const pair1Batches = labPair1Map[lId] || [];
+      const pair2Batches = labPair2Map[lId] || [];
+      if (pair1Batches.length > 0 && pair2Batches.length > 0) {
         const labObj = labs.find((l) => l.id === lId);
         const lName = labObj?.name || 'Lab';
-        errors.push(`${lName} is assigned to multiple batches (${assignedBatchKeys.join(', ')}) simultaneously.`);
+        errors.push(
+          `${lName} cannot be shared between ${pair1Batches.join(', ')} and ${pair2Batches.join(', ')}. Only paired batches (A1 & A2, or A3 & A4) can share a lab.`
+        );
       }
     });
 
@@ -910,6 +1079,79 @@ export function SlotDrawer() {
     const isCanBook = errors.length === 0 && allBatchesHaveSubject;
     return { isValid: isCanBook, errors, warnings };
   }, [duration, startSlot, batches, facultyList, labs, facultyAvailability, labAvailability]);
+
+  // Validation for Multi-Subject Mode (1-hour slot, 2-4 parallel subjects, subject-based)
+  const multiSubjectValidation = useMemo(() => {
+    if (sessionType !== 'multi_subject') {
+      return { isValid: true, errors: [] as string[] };
+    }
+
+    const errors: string[] = [];
+    const activeItems = multiSubjectItems.slice(0, multiSubjectCount);
+
+    activeItems.forEach((item, idx) => {
+      if (!item.subjectId) {
+        errors.push(`Subject ${idx + 1} requires a Subject to be selected.`);
+      }
+    });
+
+    // Duplicate faculty across parallel subjects in this 1-hr slot
+    const facMap: Record<string, number[]> = {};
+    activeItems.forEach((item, idx) => {
+      if (item.facultyId) {
+        if (!facMap[item.facultyId]) facMap[item.facultyId] = [];
+        facMap[item.facultyId].push(idx + 1);
+      }
+    });
+    Object.entries(facMap).forEach(([fId, slots]) => {
+      if (slots.length > 1) {
+        const facName = facultyList.find((f) => f.id === fId)?.name || 'Faculty';
+        errors.push(`${facName} is assigned to multiple subjects (Subject ${slots.join(', ')}) simultaneously.`);
+      }
+    });
+
+    // Cross-slot faculty double-booking & weekly hours
+    activeItems.forEach((item, idx) => {
+      if (!item.facultyId) return;
+      const facAvail = facultyAvailability.find((fa) => fa.faculty.id === item.facultyId);
+      if (facAvail && !facAvail.isAvailable) {
+        const reason = facAvail.conflictDetail
+          ? `${facAvail.conflictReason} (${facAvail.conflictDetail})`
+          : facAvail.conflictReason;
+        errors.push(`Subject ${idx + 1}: ${facAvail.faculty.name} is unavailable — ${reason}.`);
+      }
+    });
+
+    // Duplicate room across parallel subjects in this 1-hr slot
+    const roomMap: Record<string, number[]> = {};
+    activeItems.forEach((item, idx) => {
+      if (item.roomId) {
+        if (!roomMap[item.roomId]) roomMap[item.roomId] = [];
+        roomMap[item.roomId].push(idx + 1);
+      }
+    });
+    Object.entries(roomMap).forEach(([rId, slots]) => {
+      if (slots.length > 1) {
+        const roomName = rooms.find((r) => r.id === rId)?.name || 'Room';
+        errors.push(`${roomName} is assigned to multiple subjects (Subject ${slots.join(', ')}) simultaneously.`);
+      }
+    });
+
+    // Cross-slot room collision
+    activeItems.forEach((item, idx) => {
+      if (!item.roomId) return;
+      const rAvail = roomAvailability.find((ra) => ra.room.id === item.roomId);
+      if (rAvail && !rAvail.isAvailable) {
+        const reason = rAvail.conflictDetail
+          ? `${rAvail.conflictReason} (${rAvail.conflictDetail})`
+          : rAvail.conflictReason;
+        errors.push(`Subject ${idx + 1}: ${rAvail.room.name} is already occupied — ${reason}.`);
+      }
+    });
+
+    const allHaveSubject = activeItems.every((item) => Boolean(item.subjectId));
+    return { isValid: errors.length === 0 && allHaveSubject, errors };
+  }, [sessionType, multiSubjectItems, multiSubjectCount, facultyList, rooms, facultyAvailability, roomAvailability]);
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -973,6 +1215,53 @@ export function SlotDrawer() {
         toast.success(
           assignmentId ? 'Non-Faculty Subject Updated' : 'Non-Faculty Subject Scheduled',
           `${day} • Slot ${startSlot + 1} scheduled without faculty allocation.`
+        );
+        setIsSaving(false);
+        closeSlotEditor();
+        return;
+      }
+
+      if (sessionType === 'multi_subject') {
+        if (!multiSubjectValidation.isValid) return;
+
+        const multiSubjects: MultiSubjectSlotItem[] = multiSubjectItems
+          .slice(0, multiSubjectCount)
+          .map((item) => ({
+            subjectId: item.subjectId,
+            facultyId: item.facultyId || '',
+            roomId: selectedTargetType === 'class' ? (item.roomId || undefined) : undefined,
+          }));
+
+        const primaryFacultyId = multiSubjects.find((m) => m.facultyId)?.facultyId || '';
+        const primarySubjectId = multiSubjects[0]?.subjectId || '';
+        const primaryRoomId = selectedTargetType === 'class'
+          ? (multiSubjects.find((m) => m.roomId)?.roomId || undefined)
+          : undefined;
+
+        const payload = {
+          day,
+          startSlot,
+          duration: 1 as const,
+          targetType: selectedTargetType,
+          targetId: selectedTargetId,
+          facultyId: primaryFacultyId,
+          subjectId: primarySubjectId,
+          roomId: primaryRoomId,
+          classId: selectedTargetType !== 'class' ? classId : undefined,
+          labBatches: undefined,
+          multiSubjects,
+          isRecess: false,
+        };
+
+        if (assignmentId) {
+          await updateAssignment(assignmentId, payload);
+        } else {
+          await addAssignment(payload);
+        }
+
+        toast.success(
+          assignmentId ? 'Multi-Subject Slot Updated' : 'Multi-Subject Slot Scheduled',
+          `${day} • Slot ${startSlot + 1} (${multiSubjectCount} subjects) assigned successfully.`
         );
         setIsSaving(false);
         closeSlotEditor();
@@ -1085,6 +1374,8 @@ export function SlotDrawer() {
       ? true
       : sessionType === 'non_faculty'
       ? isNonFacultyValid
+      : sessionType === 'multi_subject'
+      ? multiSubjectValidation.isValid
       : duration === 1
       ? isOneHourValid
       : batchValidation.isValid);
@@ -1101,6 +1392,8 @@ export function SlotDrawer() {
                 ? 'bg-emerald-100 text-emerald-700'
                 : sessionType === 'non_faculty'
                 ? 'bg-amber-100 text-amber-700'
+                : sessionType === 'multi_subject'
+                ? 'bg-violet-100 text-violet-700'
                 : duration === 2
                 ? 'bg-highlight-light text-highlight'
                 : 'bg-primary-light text-primary'
@@ -1110,6 +1403,8 @@ export function SlotDrawer() {
               <Coffee className="w-4 h-4" />
             ) : sessionType === 'non_faculty' ? (
               <BookOpen className="w-4 h-4" />
+            ) : sessionType === 'multi_subject' ? (
+              <Layers className="w-4 h-4" />
             ) : duration === 2 ? (
               <FlaskConical className="w-4 h-4" />
             ) : (
@@ -1123,11 +1418,15 @@ export function SlotDrawer() {
                   ? 'Edit Recess Slot'
                   : sessionType === 'non_faculty'
                   ? 'Edit Non-Faculty Subject'
+                  : sessionType === 'multi_subject'
+                  ? 'Edit Multi-Subject Slot'
                   : 'Edit Scheduled Slot'
                 : sessionType === 'recess'
                 ? 'Assign Recess Break'
                 : sessionType === 'non_faculty'
                 ? 'Assign Non-Faculty Subject'
+                : sessionType === 'multi_subject'
+                ? 'Assign Multi-Subject Slot'
                 : 'Assign Time Slot'}
             </h3>
             <p className="text-sm text-muted-foreground">
@@ -1187,6 +1486,21 @@ export function SlotDrawer() {
             <button
               type="button"
               onClick={() => {
+                setSessionType('multi_subject');
+                setDuration(1);
+              }}
+              className={`flex items-center justify-center gap-2 py-2.5 px-2.5 rounded-lg text-sm font-bold transition-all truncate select-none ${
+                sessionType === 'multi_subject'
+                  ? 'bg-violet-100/90 text-violet-900 border border-violet-400 shadow-xs font-black'
+                  : 'text-muted-foreground hover:text-foreground hover:bg-surface/50'
+              }`}
+            >
+              <Layers className="w-4 h-4 shrink-0 text-violet-600" />
+              <span className="truncate">Multi-Subject (1 Hr)</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => {
                 setSessionType('non_faculty');
                 setDuration(1);
               }}
@@ -1205,7 +1519,7 @@ export function SlotDrawer() {
                 setSessionType('recess');
                 setDuration(1);
               }}
-              className={`flex items-center justify-center gap-2 py-2.5 px-2.5 rounded-lg text-sm font-bold transition-all truncate select-none ${
+              className={`col-span-2 flex items-center justify-center gap-2 py-2 px-2.5 rounded-lg text-sm font-bold transition-all truncate select-none ${
                 sessionType === 'recess'
                   ? 'bg-emerald-100/90 text-emerald-900 border border-emerald-400 shadow-xs font-black'
                   : 'text-muted-foreground hover:text-foreground hover:bg-surface/50'
@@ -1246,6 +1560,201 @@ export function SlotDrawer() {
                 {day} • {currentSlotObj?.start} — {currentSlotObj?.end}
               </span>
             </div>
+          </div>
+        ) : sessionType === 'multi_subject' ? (
+          /* ============================================================ */
+          /* MULTI-SUBJECT MODE (1-Hour Slot, 2/3/4 Parallel Subjects)    */
+          /* ============================================================ */
+          <div className="space-y-4">
+            <div className="p-3.5 rounded-2xl bg-gradient-to-br from-violet-50 to-indigo-50/60 border border-violet-200 space-y-3">
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex items-center gap-2">
+                  <Layers className="w-4 h-4 text-violet-600 shrink-0" />
+                  <span className="text-xs font-extrabold text-violet-950 uppercase tracking-wider">
+                    Multi-Subject Mode
+                  </span>
+                </div>
+                <span className="text-[10px] font-mono font-bold bg-violet-200/80 text-violet-900 px-2 py-0.5 rounded-full border border-violet-300">
+                  1 Hour • Subject-Based
+                </span>
+              </div>
+
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                <span className="text-xs font-semibold text-violet-900">
+                  Number of Subjects in Slot:
+                </span>
+                <div className="flex items-center gap-1.5 bg-white p-1 rounded-xl border border-violet-200">
+                  {([2, 3, 4] as const).map((cnt) => (
+                    <button
+                      key={cnt}
+                      type="button"
+                      onClick={() => setMultiSubjectCount(cnt)}
+                      className={`px-3 py-1 rounded-lg text-xs font-bold transition-all ${
+                        multiSubjectCount === cnt
+                          ? 'bg-violet-600 text-white shadow-xs'
+                          : 'text-muted-foreground hover:text-foreground hover:bg-surface-subtle'
+                      }`}
+                    >
+                      {cnt} Subjects
+                    </button>
+                  ))}
+                </div>
+              </div>
+            </div>
+
+            {selectedTargetType !== 'class' && (
+              <div>
+                <div className="flex items-center justify-between mb-1.5">
+                  <label className="block text-xs font-bold text-foreground uppercase tracking-wider">
+                    Attending Class / Student Group *
+                  </label>
+                </div>
+                <SearchableSelect
+                  value={classId}
+                  onValueChange={(val) => setClassId(val)}
+                  options={classOptions}
+                  placeholder="Select Attending Class"
+                  searchPlaceholder="Search class by name, section, or semester…"
+                  emptyMessage="No classes found matching search."
+                />
+              </div>
+            )}
+
+            {/* Dynamic Subject Cards (2, 3, or 4) — Subject-based, no batch assignments */}
+            {multiSubjectItems.slice(0, multiSubjectCount).map((entry, idx) => {
+              const style = MULTI_SUBJECT_COLORS[idx % MULTI_SUBJECT_COLORS.length];
+              const entrySubj = subjectList.find((s) => s.id === entry.subjectId);
+              const entryFac = facultyList.find((f) => f.id === entry.facultyId);
+              const entryFacOptions = getMultiSubjectFacultyOptions(entry.subjectId);
+
+              return (
+                <div
+                  key={idx}
+                  className={`p-3.5 rounded-xl border ${style.border} ${style.bg} space-y-3 transition-all`}
+                >
+                  <div className="flex items-center justify-between">
+                    <div className="flex items-center gap-2">
+                      <span className={`text-xs font-black px-2 py-0.5 rounded-md ${style.badge} shadow-xs font-mono`}>
+                        Subject {idx + 1}
+                      </span>
+                      {entrySubj && (
+                        <span className="text-xs font-semibold text-foreground truncate max-w-[180px]">
+                          {entrySubj.code}
+                        </span>
+                      )}
+                    </div>
+                    {entryFac && (
+                      <span className="text-[11px] font-mono text-primary font-bold">
+                        {entryFac.nickname || getFacultyInitials(entryFac)}
+                      </span>
+                    )}
+                  </div>
+
+                  {/* 1. Subject */}
+                  <div>
+                    <label className="block text-xs font-bold text-foreground mb-1.5">
+                      Subject *
+                    </label>
+                    <SearchableSelect
+                      value={entry.subjectId}
+                      onValueChange={(val) => {
+                        updateMultiSubjectField(idx, 'subjectId', val);
+                        if (!entry.facultyId && val) {
+                          const mappedFac = facultyAvailability.find(
+                            (fa) => fa.isAvailable && fa.faculty.subjectIds?.includes(val)
+                          );
+                          if (mappedFac) {
+                            const alreadyUsed = multiSubjectItems
+                              .slice(0, multiSubjectCount)
+                              .some((other, oIdx) => oIdx !== idx && other.facultyId === mappedFac.faculty.id);
+                            if (!alreadyUsed) {
+                              updateMultiSubjectField(idx, 'facultyId', mappedFac.faculty.id);
+                            }
+                          }
+                        }
+                      }}
+                      options={subjectOptions.filter((o) => o.value !== '')}
+                      placeholder={`Select Subject ${idx + 1} *`}
+                      searchPlaceholder="Search subject by code, name, or semester…"
+                      emptyMessage="No subjects found."
+                    />
+                  </div>
+
+                  {/* 2. Faculty (Optional / All faculties supported) */}
+                  <div>
+                    <div className="flex items-center justify-between mb-1.5">
+                      <label className="block text-xs font-bold text-foreground">
+                        Faculty Member (Optional)
+                      </label>
+                      {entry.facultyId && (
+                        <button
+                          type="button"
+                          onClick={() => updateMultiSubjectField(idx, 'facultyId', '')}
+                          className="text-[11px] text-rose-500 hover:text-rose-700 font-bold hover:underline"
+                        >
+                          Clear
+                        </button>
+                      )}
+                    </div>
+                    <SearchableSelect
+                      value={entry.facultyId}
+                      onValueChange={(val) => updateMultiSubjectField(idx, 'facultyId', val)}
+                      options={entryFacOptions}
+                      placeholder="Select Faculty (Optional)"
+                      searchPlaceholder="Search any faculty by name, initials…"
+                      emptyMessage="No faculty found."
+                    />
+                  </div>
+
+                  {/* 3. Lecture Room (Optional) */}
+                  {selectedTargetType === 'class' && (
+                    <div>
+                      <label className="block text-xs font-bold text-foreground mb-1.5">
+                        Lecture Room (Optional)
+                      </label>
+                      <SearchableSelect
+                        value={entry.roomId}
+                        onValueChange={(val) => updateMultiSubjectField(idx, 'roomId', val)}
+                        options={multiSubjectRoomOptions}
+                        placeholder="Select Room (Optional)"
+                        searchPlaceholder="Search room by name or building…"
+                        emptyMessage="No rooms found."
+                      />
+                    </div>
+                  )}
+                </div>
+              );
+            })}
+
+            {multiSubjectValidation.errors.length > 0 && (
+              <div className="p-3 bg-rose-50 border border-rose-200 rounded-xl space-y-1">
+                <div className="flex items-center gap-2 text-rose-700 font-bold text-xs">
+                  <AlertCircle className="w-4 h-4 shrink-0" />
+                  <span>Please Resolve Multi-Subject Conflicts</span>
+                </div>
+                <ul className="text-xs text-rose-700 space-y-0.5 list-disc pl-5">
+                  {multiSubjectValidation.errors.map((err, i) => (
+                    <li key={i}>{err}</li>
+                  ))}
+                </ul>
+              </div>
+            )}
+
+            {saveError && (
+              <div className="p-3 bg-rose-50 border border-rose-200 rounded-xl flex items-center gap-2 text-rose-700 text-sm font-medium">
+                <AlertCircle className="w-4 h-4 shrink-0" />
+                <span>{saveError}</span>
+              </div>
+            )}
+
+            {multiSubjectValidation.isValid && (
+              <div className="p-3 bg-emerald-50 border border-emerald-200 rounded-xl flex items-center gap-2 text-emerald-800 text-sm font-medium">
+                <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
+                <span>
+                  Conflict-free 1-hour slot confirmed with <strong>{multiSubjectCount} subjects</strong>!
+                </span>
+              </div>
+            )}
           </div>
         ) : sessionType === 'non_faculty' ? (
           /* ============================================================ */
@@ -1388,7 +1897,7 @@ export function SlotDrawer() {
                 </span>
               </div>
               <span className="text-[11px] text-muted-foreground font-mono">
-                2 Hr Practical Slot
+                2 Hr Practical • A1/A2 &amp; A3/A4 can share labs
               </span>
             </div>
 
@@ -1799,6 +2308,10 @@ export function SlotDrawer() {
                 ? assignmentId
                   ? 'Save Changes'
                   : 'Confirm Non-Faculty Slot'
+                : sessionType === 'multi_subject'
+                ? assignmentId
+                  ? 'Save Multi-Subject Slot'
+                  : `Confirm ${multiSubjectCount} Subjects`
                 : assignmentId
                 ? 'Save Changes'
                 : 'Confirm Assignment'}

@@ -61,12 +61,24 @@ export const PrintPreviewSheet = forwardRef<HTMLDivElement, PrintPreviewSheetPro
         return (a.targetType === 'class' && a.targetId === targetId) || a.classId === targetId;
       }
       if (mode === 'lab') {
-        return (a.targetType === 'lab' && a.targetId === targetId) || a.labId === targetId;
+        return (
+          (a.targetType === 'lab' && a.targetId === targetId) ||
+          a.labId === targetId ||
+          Boolean(a.labBatches?.some((b) => b.labId === targetId))
+        );
       }
       if (mode === 'room') {
-        return (a.targetType === 'room' && a.targetId === targetId) || a.roomId === targetId;
+        return (
+          (a.targetType === 'room' && a.targetId === targetId) ||
+          a.roomId === targetId ||
+          Boolean(a.multiSubjects?.some((m) => m.roomId === targetId))
+        );
       }
-      return a.facultyId === targetId;
+      return (
+        a.facultyId === targetId ||
+        Boolean(a.labBatches && a.labBatches.some((b) => b.facultyId === targetId)) ||
+        Boolean(a.multiSubjects && a.multiSubjects.some((m) => m.facultyId === targetId))
+      );
     });
 
     // Helper to find assignment at day and slot
@@ -82,13 +94,18 @@ export const PrintPreviewSheet = forwardRef<HTMLDivElement, PrintPreviewSheetPro
       return !!prev;
     };
 
-    // Extract subjects and faculty involved in this schedule (including all 4 lab batches)
+    // Extract subjects and faculty involved in this schedule (including all 4 lab batches & Multi-Subject Mode)
     const usedSubjectIdSet = new Set<string>();
     currentAssignments.forEach((a) => {
       if (a.subjectId) usedSubjectIdSet.add(a.subjectId);
       if (a.labBatches) {
         a.labBatches.forEach((b) => {
           if (b.subjectId) usedSubjectIdSet.add(b.subjectId);
+        });
+      }
+      if (a.multiSubjects) {
+        a.multiSubjects.forEach((m) => {
+          if (m.subjectId) usedSubjectIdSet.add(m.subjectId);
         });
       }
     });
@@ -103,6 +120,11 @@ export const PrintPreviewSheet = forwardRef<HTMLDivElement, PrintPreviewSheetPro
       if (a.labBatches) {
         a.labBatches.forEach((b) => {
           if (b.facultyId) usedFacultyIdSet.add(b.facultyId);
+        });
+      }
+      if (a.multiSubjects) {
+        a.multiSubjects.forEach((m) => {
+          if (m.facultyId) usedFacultyIdSet.add(m.facultyId);
         });
       }
     });
@@ -121,6 +143,11 @@ export const PrintPreviewSheet = forwardRef<HTMLDivElement, PrintPreviewSheetPro
           if (b.facultyId) facIdsInAssignment.add(b.facultyId);
         });
       }
+      if (a.multiSubjects) {
+        a.multiSubjects.forEach((m) => {
+          if (m.facultyId) facIdsInAssignment.add(m.facultyId);
+        });
+      }
       facIdsInAssignment.forEach((fid) => {
         facultyScheduleHours.set(
           fid,
@@ -133,7 +160,14 @@ export const PrintPreviewSheet = forwardRef<HTMLDivElement, PrintPreviewSheetPro
     const getFacultyForSubject = (subjId: string) => {
       const asg = currentAssignments.find((a) => a.subjectId === subjId);
       if (asg) {
-        const f = facultyList.find((fac) => fac.id === asg.facultyId);
+        const msMatch = asg.multiSubjects?.find((m) => m.subjectId === subjId);
+        const f = facultyList.find((fac) => fac.id === (msMatch?.facultyId || asg.facultyId));
+        return f ? getFacultyInitials(f) : '—';
+      }
+      const msAsg = currentAssignments.find((a) => a.multiSubjects?.some((m) => m.subjectId === subjId));
+      if (msAsg) {
+        const msMatch = msAsg.multiSubjects?.find((m) => m.subjectId === subjId);
+        const f = facultyList.find((fac) => fac.id === msMatch?.facultyId);
         return f ? getFacultyInitials(f) : '—';
       }
       const mapped = facultyList.find((f) => f.subjectIds?.includes(subjId));
@@ -306,6 +340,8 @@ export const PrintPreviewSheet = forwardRef<HTMLDivElement, PrintPreviewSheetPro
                         const labA2 = getCleanLabName(bA2?.labId);
                         const labA3 = getCleanLabName(bA3?.labId);
                         const labA4 = getCleanLabName(bA4?.labId);
+                        const g1Labs = Array.from(new Set([labA1, labA2])).join(', ');
+                        const g2Labs = Array.from(new Set([labA3, labA4])).join(', ');
 
                         return (
                           <td
@@ -330,12 +366,68 @@ export const PrintPreviewSheet = forwardRef<HTMLDivElement, PrintPreviewSheetPro
 
                               {/* Full Labs */}
                               <div className="text-[8px] text-slate-700 font-semibold leading-tight px-1">
-                                {labA1}, {labA2} <span className="text-slate-400 font-normal">/</span> {labA3}, {labA4}
+                                {g1Labs} <span className="text-slate-400 font-normal">/</span> {g2Labs}
                               </div>
 
                               {/* Attending class if not UG mode */}
                               {mode !== 'ug' && attendingClass?.name && (
                                 <div className="text-[8.5px] text-slate-900 font-bold bg-amber-100 px-1 py-0.2 rounded border border-amber-300 leading-none mt-0.5">
+                                  {attendingClass.name}
+                                </div>
+                              )}
+                            </div>
+                          </td>
+                        );
+                      }
+
+                      const isMultiSubject =
+                        !isLab && assignment.multiSubjects && assignment.multiSubjects.length > 0;
+
+                      if (isMultiSubject && assignment.multiSubjects) {
+                        const msEntries = assignment.multiSubjects.map((m) => {
+                          const sObj = subjects.find((s) => s.id === m.subjectId);
+                          const fObj = m.facultyId ? facultyList.find((f) => f.id === m.facultyId) : undefined;
+                          const rObj = m.roomId ? rooms.find((r) => r.id === m.roomId) : undefined;
+                          return {
+                            abbr: sObj ? (sObj.abbreviation || getSubjectInitials(sObj)) : 'SUB',
+                            name: sObj?.name || 'Subject',
+                            code: sObj?.code || '',
+                            facInit: fObj ? getFacultyInitials(fObj) : '',
+                            roomName: rObj?.name || '',
+                          };
+                        });
+
+                        const combinedSubj = msEntries.map((e) => e.abbr).join(' / ');
+                        const combinedFacs = Array.from(
+                          new Set(msEntries.map((e) => e.facInit).filter(Boolean))
+                        ).join(', ');
+                        const combinedRooms = Array.from(
+                          new Set(msEntries.map((e) => e.roomName).filter(Boolean))
+                        ).join(', ');
+
+                        return (
+                          <td
+                            key={`${day}-${slot.id}`}
+                            colSpan={1}
+                            title={`Multi-Subject (1 Hr): ${msEntries.map((e) => `${e.name}${e.facInit ? ` [${e.facInit}]` : ''}${e.roomName ? ` (${e.roomName})` : ''}`).join(' | ')}`}
+                            className="p-1 border-r border-slate-300 last:border-r-0 align-middle bg-violet-50/85 border-violet-200 text-slate-900"
+                          >
+                            <div className="flex flex-col items-center justify-center gap-0.5 font-mono py-0.5 text-center">
+                              <div className="flex items-center justify-center gap-1 text-[10px] font-black text-violet-950 leading-tight flex-wrap">
+                                <span>{combinedSubj}</span>
+                              </div>
+                              {combinedFacs && (
+                                <span className="inline-flex items-center justify-center px-1.5 py-0.2 rounded bg-white text-indigo-950 font-bold border border-slate-300 text-[8px] leading-tight">
+                                  {combinedFacs}
+                                </span>
+                              )}
+                              {combinedRooms && (
+                                <span className="text-slate-700 font-bold leading-tight text-[8px]">
+                                  {combinedRooms}
+                                </span>
+                              )}
+                              {mode !== 'ug' && attendingClass?.name && (
+                                <div className="text-[8px] text-slate-900 font-bold bg-amber-100 px-1 py-0.2 rounded border border-amber-300 leading-none">
                                   {attendingClass.name}
                                 </div>
                               )}

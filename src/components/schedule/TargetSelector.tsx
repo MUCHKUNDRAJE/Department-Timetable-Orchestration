@@ -39,9 +39,17 @@ export function TargetSelector() {
       return (a.targetType === 'class' && a.targetId === selectedTargetId) || a.classId === selectedTargetId;
     }
     if (selectedTargetType === 'lab') {
-      return (a.targetType === 'lab' && a.targetId === selectedTargetId) || a.labId === selectedTargetId;
+      return (
+        (a.targetType === 'lab' && a.targetId === selectedTargetId) ||
+        a.labId === selectedTargetId ||
+        Boolean(a.labBatches?.some((b) => b.labId === selectedTargetId))
+      );
     }
-    return (a.targetType === 'room' && a.targetId === selectedTargetId) || a.roomId === selectedTargetId;
+    return (
+      (a.targetType === 'room' && a.targetId === selectedTargetId) ||
+      a.roomId === selectedTargetId ||
+      Boolean(a.multiSubjects?.some((m) => m.roomId === selectedTargetId))
+    );
   });
 
   const allocatedHours = targetAssignments.reduce((acc, curr) => acc + curr.duration, 0);

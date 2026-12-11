@@ -97,10 +97,11 @@ CREATE TABLE assignments (
   class_id    TEXT REFERENCES classes(id) ON DELETE CASCADE,
   faculty_id  TEXT NOT NULL REFERENCES faculty(id) ON DELETE CASCADE,
   subject_id  TEXT NOT NULL REFERENCES subjects(id) ON DELETE CASCADE,
-  room_id     TEXT REFERENCES rooms(id) ON DELETE SET NULL,
-  lab_id      TEXT REFERENCES labs(id) ON DELETE SET NULL,
-  lab_batches JSONB DEFAULT '[]'::JSONB,
-  created_at  TIMESTAMPTZ DEFAULT NOW(),
+  room_id        TEXT REFERENCES rooms(id) ON DELETE SET NULL,
+  lab_id         TEXT REFERENCES labs(id) ON DELETE SET NULL,
+  lab_batches    JSONB DEFAULT '[]'::JSONB,
+  multi_subjects JSONB DEFAULT '[]'::JSONB,
+  created_at     TIMESTAMPTZ DEFAULT NOW(),
   updated_at  TIMESTAMPTZ DEFAULT NOW()
 );
 

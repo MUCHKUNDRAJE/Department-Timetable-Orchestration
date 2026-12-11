@@ -76,6 +76,12 @@ export interface LabBatch {
   labId?: string;
 }
 
+export interface MultiSubjectSlotItem {
+  subjectId: string;
+  facultyId?: string;
+  roomId?: string;
+}
+
 export interface Assignment {
   id: string;
   day: Day;
@@ -89,6 +95,7 @@ export interface Assignment {
   roomId?: string; // Assigned physical room (if target is Class)
   labId?: string; // Assigned lab (if subject is Lab and target is Class)
   labBatches?: LabBatch[]; // 4-batch division (A1, A2, A3, A4) for 2hr lab sessions
+  multiSubjects?: MultiSubjectSlotItem[]; // 2, 3, or 4 parallel subjects for 1hr Multi-Subject Mode
   isRecess?: boolean; // True if this slot is a Recess / Break
 }
 

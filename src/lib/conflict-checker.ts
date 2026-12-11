@@ -31,8 +31,25 @@ export interface CheckConflictParams {
 export function assignmentIncludesFaculty(a: Assignment, facultyId: string): boolean {
   if (!facultyId || a.isRecess) return false;
   if (a.facultyId === facultyId) return true;
-  if (a.labBatches && a.labBatches.length > 0) {
-    return a.labBatches.some((b) => b.facultyId === facultyId);
+  if (a.labBatches && a.labBatches.length > 0 && a.labBatches.some((b) => b.facultyId === facultyId)) {
+    return true;
+  }
+  if (a.multiSubjects && a.multiSubjects.length > 0) {
+    return a.multiSubjects.some((m) => m.facultyId === facultyId);
+  }
+  return false;
+}
+
+/**
+ * Returns true if the given assignment uses the specified room
+ * either as target, primary roomId, or inside any Multi-Subject Mode entry.
+ */
+export function assignmentIncludesRoom(a: Assignment, roomId: string): boolean {
+  if (!roomId || a.isRecess) return false;
+  if (a.targetType === 'room' && a.targetId === roomId) return true;
+  if (a.roomId === roomId) return true;
+  if (a.multiSubjects && a.multiSubjects.length > 0) {
+    return a.multiSubjects.some((m) => m.roomId === roomId);
   }
   return false;
 }
@@ -172,11 +189,11 @@ export function checkAssignmentConflict(params: CheckConflictParams): ConflictCh
       );
     }
 
-    // 6. Cross-Entity Room Conflict (If this lecture assigns a physical room)
-    if (item.roomId && (existing.roomId === item.roomId || (existing.targetType === 'room' && existing.targetId === item.roomId))) {
+    // 6. Cross-Entity Room Conflict (including Multi-Subject Mode rooms)
+    if (item.roomId && assignmentIncludesRoom(existing, item.roomId)) {
       const room = roomList.find((r) => r.id === item.roomId);
       errors.push(
-        `Room Collision: Room ${room?.name || item.roomId} is already occupied by ${existingClass?.name || 'another group'} (${existingSubject?.code}) at this time.`
+        `Room Collision: Room ${room?.name || item.roomId} is already occupied by ${existingClass?.name || 'another group'} (${existingSubject?.code || 'Session'}) at this time.`
       );
     }
 
@@ -234,8 +251,10 @@ export function getFacultyAvailabilityForSlot(
     if (conflictingAssignment) {
       const slotLabel = TIME_SLOTS[conflictingAssignment.startSlot]?.shortLabel ?? '';
       const matchedBatch = conflictingAssignment.labBatches?.find((b) => b.facultyId === faculty.id);
-      const effectiveSubjId = matchedBatch?.subjectId || conflictingAssignment.subjectId;
+      const matchedMulti = conflictingAssignment.multiSubjects?.find((m) => m.facultyId === faculty.id);
+      const effectiveSubjId = matchedBatch?.subjectId || matchedMulti?.subjectId || conflictingAssignment.subjectId;
       const effectiveLabId = matchedBatch?.labId || conflictingAssignment.labId;
+      const effectiveRoomId = matchedMulti?.roomId || conflictingAssignment.roomId;
       const subjCode = subjectList.find((s) => s.id === effectiveSubjId)?.code || '';
 
       // Determine class name
@@ -254,14 +273,15 @@ export function getFacultyAvailabilityForSlot(
         venueName = roomList.find((r) => r.id === conflictingAssignment.targetId)?.name || '';
       } else if (effectiveLabId) {
         venueName = labList.find((l) => l.id === effectiveLabId)?.name || '';
-      } else if (conflictingAssignment.roomId) {
-        venueName = roomList.find((r) => r.id === conflictingAssignment.roomId)?.name || '';
+      } else if (effectiveRoomId) {
+        venueName = roomList.find((r) => r.id === effectiveRoomId)?.name || '';
       }
 
       conflictReason = `Busy at ${slotLabel}`;
       const parts = [];
       if (subjCode) parts.push(subjCode);
       if (matchedBatch) parts.push(`Batch ${matchedBatch.id}`);
+      if (matchedMulti) parts.push('Multi-Subj');
       if (className) parts.push(className);
       if (venueName) parts.push(venueName);
       conflictDetail = parts.join(' · ');
@@ -297,15 +317,12 @@ export function getRoomAvailabilityForSlot(
   facultyList: Faculty[] = []
 ) {
   return roomList.map((room) => {
-    // Find if any assignment on this day & slot is using this room
+    // Find if any assignment on this day & slot is using this room (including Multi-Subject Mode)
     const conflictingAssignment = assignments.find((a) => {
       if (a.id === excludeAssignmentId) return false;
       if (a.day !== day) return false;
-      
-      const isThisRoomUsed =
-        (a.targetType === 'room' && a.targetId === room.id) || a.roomId === room.id;
-      
-      if (!isThisRoomUsed) return false;
+
+      if (!assignmentIncludesRoom(a, room.id)) return false;
       return isSlotOverlapping(startSlot, duration, a.startSlot, a.duration);
     });
 
@@ -315,8 +332,11 @@ export function getRoomAvailabilityForSlot(
 
     if (conflictingAssignment) {
       const slotLabel = TIME_SLOTS[conflictingAssignment.startSlot]?.shortLabel ?? '';
-      const subj = subjectList.find((s) => s.id === conflictingAssignment.subjectId);
-      const fac = facultyList.find((f) => f.id === conflictingAssignment.facultyId);
+      const matchedMulti = conflictingAssignment.multiSubjects?.find((m) => m.roomId === room.id);
+      const effectiveSubjId = matchedMulti?.subjectId || conflictingAssignment.subjectId;
+      const effectiveFacId = matchedMulti?.facultyId || conflictingAssignment.facultyId;
+      const subj = subjectList.find((s) => s.id === effectiveSubjId);
+      const fac = facultyList.find((f) => f.id === effectiveFacId);
       
       let className = '';
       if (conflictingAssignment.targetType === 'class') {

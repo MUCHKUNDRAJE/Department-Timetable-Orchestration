@@ -33,9 +33,17 @@ export function ScheduleGrid() {
       return (a.targetType === 'class' && a.targetId === selectedTargetId) || a.classId === selectedTargetId;
     }
     if (selectedTargetType === 'lab') {
-      return (a.targetType === 'lab' && a.targetId === selectedTargetId) || a.labId === selectedTargetId;
+      return (
+        (a.targetType === 'lab' && a.targetId === selectedTargetId) ||
+        a.labId === selectedTargetId ||
+        Boolean(a.labBatches?.some((b) => b.labId === selectedTargetId))
+      );
     }
-    return (a.targetType === 'room' && a.targetId === selectedTargetId) || a.roomId === selectedTargetId;
+    return (
+      (a.targetType === 'room' && a.targetId === selectedTargetId) ||
+      a.roomId === selectedTargetId ||
+      Boolean(a.multiSubjects?.some((m) => m.roomId === selectedTargetId))
+    );
   });
 
   // Helper to find assignment starting at a given day and slot
@@ -218,6 +226,8 @@ export function ScheduleGrid() {
                       const labA2 = getCleanLabName(bA2?.labId);
                       const labA3 = getCleanLabName(bA3?.labId);
                       const labA4 = getCleanLabName(bA4?.labId);
+                      const g1Labs = Array.from(new Set([labA1, labA2])).join(', ');
+                      const g2Labs = Array.from(new Set([labA3, labA4])).join(', ');
 
                       return (
                         <div
@@ -262,11 +272,100 @@ export function ScheduleGrid() {
                               <div className="flex items-center gap-1 truncate">
                                 <FlaskConical className="w-2.5 h-2.5 shrink-0 text-highlight" />
                                 <span className="truncate font-semibold text-foreground">
-                                  {labA1}, {labA2} <span className="text-muted font-normal">/</span> {labA3}, {labA4}
+                                  {g1Labs} <span className="text-muted font-normal">/</span> {g2Labs}
                                 </span>
                               </div>
                               {selectedTargetType !== 'class' && attendingClass && (
                                 <span className="text-primary font-bold truncate max-w-[65px] ml-auto">
+                                  {attendingClass.name.split(' ')[0]}
+                                </span>
+                              )}
+                            </div>
+                          </motion.div>
+                        </div>
+                      );
+                    }
+
+                    const isMultiSubject =
+                      !isLab && assignment.multiSubjects && assignment.multiSubjects.length > 0;
+
+                    if (isMultiSubject && assignment.multiSubjects) {
+                      const msEntries = assignment.multiSubjects.map((m) => {
+                        const subjObj = subjects.find((s) => s.id === m.subjectId);
+                        const facObj = m.facultyId ? faculty.find((f) => f.id === m.facultyId) : undefined;
+                        const roomObj = m.roomId ? rooms.find((r) => r.id === m.roomId) : undefined;
+                        return {
+                          abbr: subjObj ? getSubjectInitials(subjObj) : 'SUB',
+                          code: subjObj?.code || '',
+                          name: subjObj?.name || 'Subject',
+                          facInit: facObj ? getFacultyInitials(facObj) : '',
+                          roomName: roomObj?.name || '',
+                        };
+                      });
+
+                      const combinedSubjects = msEntries.map((e) => e.abbr).join(' / ');
+                      const combinedCodes = msEntries.map((e) => e.code).filter(Boolean).join(' / ');
+                      const combinedFaculties = Array.from(
+                        new Set(msEntries.map((e) => e.facInit).filter(Boolean))
+                      ).join(', ');
+                      const combinedRooms = Array.from(
+                        new Set(msEntries.map((e) => e.roomName).filter(Boolean))
+                      ).join(', ');
+
+                      const tooltipParts = msEntries.map(
+                        (e) =>
+                          `${e.name}${e.code ? ` (${e.code})` : ''}${e.facInit ? ` [${e.facInit}]` : ''}${e.roomName ? ` @ ${e.roomName}` : ''}`
+                      );
+
+                      return (
+                        <div
+                          key={`${day}-${slot.id}`}
+                          className="p-1.5 border-r border-border last:border-r-0 relative flex flex-col min-w-0 overflow-hidden col-span-1 bg-surface"
+                        >
+                          <motion.div
+                            whileHover={{ scale: 1.02, y: -1 }}
+                            transition={{ duration: 0.15 }}
+                            onClick={() => openSlotEditor(day, slot.id, assignment.duration, assignment.id)}
+                            title={`Multi-Subject (1 Hr) | ${tooltipParts.join(' | ')}`}
+                            className="w-full h-[84px] min-h-[84px] max-h-[84px] rounded-xl p-2 flex flex-col justify-between cursor-pointer border transition-all duration-150 relative group min-w-0 overflow-hidden select-none bg-gradient-to-br from-violet-500/15 via-indigo-500/10 to-sky-500/10 border-violet-400/50 hover:border-violet-500 hover:shadow-card"
+                          >
+                            {/* Top Row: Combined Subject Initials + Count Badge + Time */}
+                            <div className="flex items-center justify-between gap-1 min-w-0">
+                              <div className="flex items-center gap-1 min-w-0">
+                                <span className="font-mono text-[10.5px] font-black px-1.5 py-0.5 rounded tracking-tight shadow-xs truncate bg-violet-600 text-white">
+                                  {combinedSubjects}
+                                </span>
+                                <span className="text-[8.5px] font-extrabold uppercase text-violet-800 bg-violet-200/80 px-1 py-0.2 rounded shrink-0">
+                                  {msEntries.length}S
+                                </span>
+                              </div>
+                              <span className="text-[10px] font-mono text-muted flex items-center gap-0.5 opacity-70 group-hover:opacity-100 shrink-0">
+                                <Clock className="w-2.5 h-2.5" />
+                                {TIME_SLOTS[slot.id]?.shortLabel}
+                              </span>
+                            </div>
+
+                            {/* Middle Row: Faculties & Rooms */}
+                            <div className="my-auto flex items-center justify-between gap-1 font-mono text-[10px] font-bold text-foreground min-w-0">
+                              {combinedFaculties && (
+                                <div className="flex items-center gap-0.5 text-primary truncate">
+                                  <User className="w-2.5 h-2.5 shrink-0 opacity-80" />
+                                  <span className="truncate">{combinedFaculties}</span>
+                                </div>
+                              )}
+                              {combinedRooms && (
+                                <div className="flex items-center gap-0.5 text-muted-foreground truncate text-[9.5px] ml-auto">
+                                  <MapPin className="w-2.5 h-2.5 shrink-0 text-muted" />
+                                  <span className="truncate font-semibold">{combinedRooms}</span>
+                                </div>
+                              )}
+                            </div>
+
+                            {/* Bottom Row: Combined Codes & Class info */}
+                            <div className="flex items-center justify-between text-[9px] text-muted font-mono border-t border-border/60 pt-0.5 min-w-0">
+                              <span className="truncate">{combinedCodes || `${msEntries.length} Subjects`}</span>
+                              {selectedTargetType !== 'class' && attendingClass && (
+                                <span className="text-primary font-bold truncate max-w-[65px]">
                                   {attendingClass.name.split(' ')[0]}
                                 </span>
                               )}
