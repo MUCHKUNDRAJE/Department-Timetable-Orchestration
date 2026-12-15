@@ -11,7 +11,6 @@ import {
   Layers,
   Coffee,
   BookOpen,
-  Copy,
   ClipboardPaste,
   Share2,
 } from 'lucide-react';
@@ -31,7 +30,7 @@ import {
   assignmentIncludesFaculty,
   assignmentIncludesLab,
 } from '@/lib/conflict-checker';
-import { getFacultyInitials, getSubjectInitials, isLabAssignment } from '@/lib/utils';
+import { getFacultyInitials } from '@/lib/utils';
 import {
   AdvancedLabSubjectGroup,
   Assignment,
@@ -111,7 +110,7 @@ export function SlotDrawer() {
   const updateAssignment = useTimetableStore((s) => s.updateAssignment);
   const deleteAssignment = useTimetableStore((s) => s.deleteAssignment);
   const copiedSlot = useTimetableStore((s) => s.copiedSlot);
-  const copySlot = useTimetableStore((s) => s.copySlot);
+  const clearCopiedSlot = useTimetableStore((s) => s.clearCopiedSlot);
 
   // Form local state
   const [sessionType, setSessionType] = useState<'lecture' | 'lab' | 'multi_subject' | 'non_faculty' | 'recess'>('lecture');
@@ -125,6 +124,7 @@ export function SlotDrawer() {
   const [saveError, setSaveError] = useState<string | null>(null);
   const [hasManuallyPickedSubject, setHasManuallyPickedSubject] = useState(false);
   const [hasManuallyPickedFaculty, setHasManuallyPickedFaculty] = useState(false);
+  const [usedCopiedClipboard, setUsedCopiedClipboard] = useState(false);
 
   // Share Mode state (1 Hr Lecture, 2 Hr Lecture, Multi-Subject, Advanced Lab)
   const [isShareMode, setIsShareMode] = useState(false);
@@ -310,6 +310,7 @@ export function SlotDrawer() {
 
     setIsSaving(false);
     setSaveError(null);
+    setUsedCopiedClipboard(false);
 
     if (assignmentId) {
       const existing = assignments.find((a) => a.id === assignmentId);
@@ -514,6 +515,7 @@ export function SlotDrawer() {
     // If opened directly from a conflicting Paste action, hydrate with copied slot data
     if (activeSlotEditor?.prefillCopiedSlot && copiedSlot) {
       hydrateFormFromSlotData(copiedSlot);
+      setUsedCopiedClipboard(true);
     }
   }, [isOpen, assignmentId, assignments, selectedTargetType, selectedTargetId, rooms, labs, classes, day, startSlot, subjectList, facultyList, activeSlotEditor]);
 
@@ -989,12 +991,9 @@ export function SlotDrawer() {
     return labAvailability.map(({ lab, isAvailable, conflictReason }) => ({
       value: lab.id,
       label: lab.name,
-      code: lab.location || 'Lab',
-      subLabel: `${lab.capacity} workstations`,
       isAvailable,
       disabled: !isAvailable,
       disabledReason: conflictReason,
-      badge: `${lab.capacity} Workstations`,
     }));
   }, [labAvailability]);
 
@@ -1434,6 +1433,10 @@ export function SlotDrawer() {
           }
         }
       }
+      if (usedCopiedClipboard) {
+        clearCopiedSlot();
+        setUsedCopiedClipboard(false);
+      }
       return 1;
     }
 
@@ -1474,6 +1477,11 @@ export function SlotDrawer() {
       if (!keptIds.has(oldRow.id)) {
         await deleteAssignment(oldRow.id);
       }
+    }
+
+    if (usedCopiedClipboard) {
+      clearCopiedSlot();
+      setUsedCopiedClipboard(false);
     }
 
     return targetClassIds.length;
@@ -1743,22 +1751,10 @@ export function SlotDrawer() {
     }
   };
 
-  const handleCopyCurrentSlot = () => {
-    if (!editingAssignment) return;
-    let label = `${day} ${TIME_SLOTS[startSlot]?.shortLabel || ''}`;
-    if (editingAssignment.isRecess) {
-      label = `Recess (${day})`;
-    } else if (editingAssignment.subjectId) {
-      const s = subjectList.find((sub) => sub.id === editingAssignment.subjectId);
-      label = `${s ? getSubjectInitials(s) : 'Slot'} (${editingAssignment.duration}h • ${day})`;
-    }
-    copySlot(editingAssignment, label);
-    toast.success('Slot Copied', `${label} copied to clipboard.`);
-  };
-
   const handlePasteInsideDrawer = () => {
     if (!copiedSlot) return;
     hydrateFormFromSlotData(copiedSlot);
+    setUsedCopiedClipboard(true);
     toast.success('Copied Slot Loaded', `Review "${copiedSlot.sourceLabel}" and click Confirm to save.`);
   };
 
@@ -1897,6 +1893,7 @@ export function SlotDrawer() {
     <Drawer
       isOpen={isOpen}
       onClose={closeSlotEditor}
+      width="lg"
       title={
         <div className="flex items-center gap-2">
           <div
@@ -1963,84 +1960,80 @@ export function SlotDrawer() {
         </div>
       }
     >
-      <form key={`${assignmentId || 'new'}-${day}-${startSlot}`} onSubmit={handleSubmit} className="space-y-6">
-        {/* Quick Copy / Paste Slot Controls */}
-        {(assignmentId || copiedSlot) && (
+      <form key={`${assignmentId || 'new'}-${day}-${startSlot}`} onSubmit={handleSubmit} className="space-y-4">
+        {/* Quick Paste Slot Control when Clipboard has a copied slot */}
+        {copiedSlot && (
           <div className="flex flex-wrap items-center gap-2 bg-surface-subtle border border-border rounded-xl p-2">
-            {assignmentId && (
-              <button
-                type="button"
-                onClick={handleCopyCurrentSlot}
-                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-white border border-border hover:border-primary text-xs font-bold text-foreground transition-colors shadow-2xs"
-              >
-                <Copy className="w-3.5 h-3.5 text-primary" />
-                Copy This Slot
-              </button>
-            )}
-            {copiedSlot && (
-              <button
-                type="button"
-                onClick={handlePasteInsideDrawer}
-                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-xs font-bold text-white transition-colors shadow-xs"
-              >
-                <ClipboardPaste className="w-3.5 h-3.5" />
-                Paste: {copiedSlot.sourceLabel}
-              </button>
-            )}
+            <button
+              type="button"
+              onClick={handlePasteInsideDrawer}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-xs font-bold text-white transition-colors shadow-xs"
+            >
+              <ClipboardPaste className="w-3.5 h-3.5" />
+              Paste: {copiedSlot.sourceLabel}
+            </button>
           </div>
         )}
 
-        {/* Slot Duration & Type Single Line Nav */}
+        {/* Session Duration & Type — Conventional Tab Strip */}
         <div>
-          <label className="block text-sm font-bold text-foreground mb-2">
-            Session Duration & Type
-          </label>
-          <div className="bg-surface-subtle border border-border p-1 rounded-xl grid grid-cols-2 gap-1.5 w-full">
+          <div className="flex items-center justify-between mb-2">
+            <label className="block text-xs font-bold uppercase tracking-wider text-muted-foreground">
+              Session Type
+            </label>
+            <span className="text-[11px] font-mono font-bold text-primary bg-primary-light/70 px-2 py-0.5 rounded-md">
+              {duration} Hour{duration > 1 ? 's' : ''}
+            </span>
+          </div>
+          <div className="bg-surface-subtle border border-border p-1 rounded-xl flex flex-wrap gap-1 w-full">
             <button
               type="button"
               onClick={() => {
                 setSessionType('lecture');
                 setDuration(1);
               }}
-              className={`flex items-center justify-center gap-2 py-2.5 px-2.5 rounded-lg text-sm font-bold transition-all truncate select-none ${
+              className={`flex-1 min-w-[110px] flex items-center justify-center gap-1.5 py-2 px-2.5 rounded-lg text-xs font-bold transition-all whitespace-nowrap select-none ${
                 sessionType === 'lecture'
-                  ? 'bg-surface text-primary shadow-xs border border-primary/20 font-black'
-                  : 'text-muted-foreground hover:text-foreground hover:bg-surface/50'
+                  ? 'bg-primary text-white shadow-xs'
+                  : 'text-muted-foreground hover:text-foreground hover:bg-surface'
               }`}
             >
-              <Clock className="w-4 h-4 shrink-0" />
-              <span className="truncate">1 Hr (Lecture)</span>
+              <Clock className="w-3.5 h-3.5 shrink-0" />
+              <span>1 Hr Lecture</span>
             </button>
+
             <button
               type="button"
               onClick={() => {
                 setSessionType('lab');
                 setDuration(2);
               }}
-              className={`flex items-center justify-center gap-2 py-2.5 px-2.5 rounded-lg text-sm font-bold transition-all truncate select-none ${
+              className={`flex-1 min-w-[110px] flex items-center justify-center gap-1.5 py-2 px-2.5 rounded-lg text-xs font-bold transition-all whitespace-nowrap select-none ${
                 sessionType === 'lab'
-                  ? 'bg-surface text-highlight shadow-xs border border-highlight/20 font-black'
-                  : 'text-muted-foreground hover:text-foreground hover:bg-surface/50'
+                  ? 'bg-highlight text-white shadow-xs'
+                  : 'text-muted-foreground hover:text-foreground hover:bg-surface'
               }`}
             >
-              <FlaskConical className="w-4 h-4 shrink-0" />
-              <span className="truncate">2 Hr (4B Lab)</span>
+              <FlaskConical className="w-3.5 h-3.5 shrink-0" />
+              <span>2 Hr Lab</span>
             </button>
+
             <button
               type="button"
               onClick={() => {
                 setSessionType('multi_subject');
                 setDuration(1);
               }}
-              className={`flex items-center justify-center gap-2 py-2.5 px-2.5 rounded-lg text-sm font-bold transition-all truncate select-none ${
+              className={`flex-1 min-w-[110px] flex items-center justify-center gap-1.5 py-2 px-2.5 rounded-lg text-xs font-bold transition-all whitespace-nowrap select-none ${
                 sessionType === 'multi_subject'
-                  ? 'bg-violet-100/90 text-violet-900 border border-violet-400 shadow-xs font-black'
-                  : 'text-muted-foreground hover:text-foreground hover:bg-surface/50'
+                  ? 'bg-violet-600 text-white shadow-xs'
+                  : 'text-muted-foreground hover:text-foreground hover:bg-surface'
               }`}
             >
-              <Layers className="w-4 h-4 shrink-0 text-violet-600" />
-              <span className="truncate">Multi-Subject (1 Hr)</span>
+              <Layers className="w-3.5 h-3.5 shrink-0" />
+              <span>Multi-Subject</span>
             </button>
+
             <button
               type="button"
               onClick={() => {
@@ -2049,29 +2042,30 @@ export function SlotDrawer() {
                 setRoomId('');
                 setClassId('');
               }}
-              className={`flex items-center justify-center gap-2 py-2.5 px-2.5 rounded-lg text-sm font-bold transition-all truncate select-none ${
+              className={`flex-1 min-w-[110px] flex items-center justify-center gap-1.5 py-2 px-2.5 rounded-lg text-xs font-bold transition-all whitespace-nowrap select-none ${
                 sessionType === 'non_faculty'
-                  ? 'bg-amber-100/90 text-amber-900 border border-amber-400 shadow-xs font-black'
-                  : 'text-muted-foreground hover:text-foreground hover:bg-surface/50'
+                  ? 'bg-amber-600 text-white shadow-xs'
+                  : 'text-muted-foreground hover:text-foreground hover:bg-surface'
               }`}
             >
-              <BookOpen className="w-4 h-4 shrink-0 text-amber-600" />
-              <span className="truncate">Non-Faculty Subject</span>
+              <BookOpen className="w-3.5 h-3.5 shrink-0" />
+              <span>Non-Faculty</span>
             </button>
+
             <button
               type="button"
               onClick={() => {
                 setSessionType('recess');
                 setDuration(1);
               }}
-              className={`col-span-2 flex items-center justify-center gap-2 py-2 px-2.5 rounded-lg text-sm font-bold transition-all truncate select-none ${
+              className={`flex-1 min-w-[90px] flex items-center justify-center gap-1.5 py-2 px-2.5 rounded-lg text-xs font-bold transition-all whitespace-nowrap select-none ${
                 sessionType === 'recess'
-                  ? 'bg-emerald-100/90 text-emerald-900 border border-emerald-400 shadow-xs font-black'
-                  : 'text-muted-foreground hover:text-foreground hover:bg-surface/50'
+                  ? 'bg-emerald-600 text-white shadow-xs'
+                  : 'text-muted-foreground hover:text-foreground hover:bg-surface'
               }`}
             >
-              <Coffee className="w-4 h-4 shrink-0 text-emerald-600" />
-              <span className="truncate">Recess</span>
+              <Coffee className="w-3.5 h-3.5 shrink-0" />
+              <span>Recess</span>
             </button>
           </div>
         </div>
@@ -2601,7 +2595,7 @@ export function SlotDrawer() {
                                 onValueChange={(val) => updateAdvancedLabBatchField(gIdx, bKey, 'labId', val)}
                                 options={labOptions}
                                 placeholder="Select Lab Facility"
-                                searchPlaceholder="Search lab by name or location…"
+                                searchPlaceholder="Search lab by name…"
                                 emptyMessage="No labs found."
                               />
                             </div>
@@ -2846,7 +2840,7 @@ export function SlotDrawer() {
                       onValueChange={(val) => updateBatchField(batchKey, 'labId', val)}
                       options={labOptions}
                       placeholder="Select Lab Facility"
-                      searchPlaceholder="Search lab by name or location…"
+                      searchPlaceholder="Search lab by name…"
                       emptyMessage="No labs found."
                     />
                   </div>

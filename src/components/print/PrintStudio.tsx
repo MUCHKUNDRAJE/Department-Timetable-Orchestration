@@ -17,17 +17,17 @@ import {
 import { useTimetableStore } from '@/lib/store';
 import { PrintMode, CollegeClass } from '@/types/timetable';
 import { Button } from '@/components/ui/Button';
-import {
-  Select,
-  SelectContent,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-} from '@/components/ui/select';
+import { SearchableSelect } from '@/components/ui/SearchableSelect';
 import { PrintPreviewSheet } from './PrintPreviewSheet';
-import { exportElementToPdf, exportMultipleElementsToPdf, printElementDirectly } from '@/lib/pdf-export';
+import {
+  exportElementToPdf,
+  createPdfDocument,
+  appendElementToPdf,
+  printElementDirectly,
+} from '@/lib/pdf-export';
 import { exportClassTimetableToExcel, exportAllClassesToExcel, exportLabTimetableToExcel, exportAllLabsToExcel, exportRoomTimetableToExcel, exportAllRoomsToExcel, exportFacultyTimetableToExcel, exportAllFacultyToExcel } from '@/lib/excel-export';
 import { cn } from '@/lib/utils';
+import { toast } from '@/lib/toast';
 
 export function PrintStudio() {
   const [activeMode, setActiveMode] = useState<PrintMode>('ug');
@@ -47,8 +47,15 @@ export function PrintStudio() {
   const setTimetableVersion = useTimetableStore((s) => s.setTimetableVersion);
 
   const [selectedTargetId, setSelectedTargetId] = useState<string>(classes[0]?.id || '');
+  const [bulkRenderTargetId, setBulkRenderTargetId] = useState<string | null>(null);
+  const [exportProgress, setExportProgress] = useState<{
+    type: 'PDF' | 'Excel';
+    current: number;
+    total: number;
+    label: string;
+  } | null>(null);
   const printSheetRef = useRef<HTMLDivElement>(null);
-  const bulkContainerRef = useRef<HTMLDivElement>(null);
+  const bulkSingleRef = useRef<HTMLDivElement>(null);
 
   // Sync default target ID when tab changes
   const handleModeChange = (mode: PrintMode) => {
@@ -107,20 +114,38 @@ export function PrintStudio() {
     setIsExcelExporting(false);
   };
 
-  // Bulk Excel (.xlsx Multi-Sheet Workbook) Export Handler — mode-aware routing
+  // Bulk Excel (.xlsx Multi-Sheet Workbook) Export Handler — processed 1 by 1 with event loop yield
   const handleBulkExportExcel = async () => {
+    if (currentList.length === 0) return;
     setIsBulkExcelExporting(true);
     const version = timetableVersion || 'Version-1';
-    if (activeMode === 'ug') {
-      await exportAllClassesToExcel(classes, faculty, subjects, rooms, labs, assignments, academicSession, undefined, version);
-    } else if (activeMode === 'lab') {
-      await exportAllLabsToExcel(labs, classes, faculty, subjects, rooms, assignments, academicSession, undefined, version);
-    } else if (activeMode === 'room') {
-      await exportAllRoomsToExcel(rooms, classes, faculty, subjects, labs, assignments, academicSession, undefined, version);
-    } else if (activeMode === 'faculty') {
-      await exportAllFacultyToExcel(faculty, classes, subjects, rooms, labs, assignments, academicSession, undefined, version);
+    const onProgress = (current: number, total: number, label: string) => {
+      setExportProgress({ type: 'Excel', current, total, label });
+    };
+
+    try {
+      let ok = false;
+      if (activeMode === 'ug') {
+        ok = await exportAllClassesToExcel(classes, faculty, subjects, rooms, labs, assignments, academicSession, undefined, version, onProgress);
+      } else if (activeMode === 'lab') {
+        ok = await exportAllLabsToExcel(labs, classes, faculty, subjects, rooms, assignments, academicSession, undefined, version, onProgress);
+      } else if (activeMode === 'room') {
+        ok = await exportAllRoomsToExcel(rooms, classes, faculty, subjects, labs, assignments, academicSession, undefined, version, onProgress);
+      } else if (activeMode === 'faculty') {
+        ok = await exportAllFacultyToExcel(faculty, classes, subjects, rooms, labs, assignments, academicSession, undefined, version, onProgress);
+      }
+
+      if (ok) {
+        toast.success('Excel Exported', `Exported all ${currentList.length} ${activeMode.toUpperCase()} sheets successfully.`);
+      } else {
+        toast.error('Excel Export Failed', 'Could not generate bulk Excel workbook.');
+      }
+    } catch (err: any) {
+      toast.error('Excel Export Failed', err?.message || 'Unexpected error during Excel generation.');
+    } finally {
+      setIsBulkExcelExporting(false);
+      setExportProgress(null);
     }
-    setIsBulkExcelExporting(false);
   };
 
   // Browser Direct Print Dialog with isolated print engine
@@ -132,23 +157,44 @@ export function PrintStudio() {
     }
   };
 
-  // Bulk PDF Export: Generates multi-page PDF of all items in current category
+  // Bulk PDF Export: Renders and captures 1 entity at a time to prevent browser memory crashes
   const handleBulkExport = async () => {
-    if (!bulkContainerRef.current) return;
+    if (currentList.length === 0) return;
     setIsBulkExporting(true);
 
-    const sheetElements = Array.from(
-      bulkContainerRef.current.querySelectorAll('.bulk-print-sheet')
-    ) as HTMLElement[];
+    try {
+      const pdf = createPdfDocument('landscape');
 
-    const elementsToExport = sheetElements.map((el, idx) => ({
-      element: el,
-      title: currentList[idx]?.name || `Schedule ${idx + 1}`,
-    }));
+      for (let i = 0; i < currentList.length; i++) {
+        const item = currentList[i];
+        setExportProgress({ type: 'PDF', current: i + 1, total: currentList.length, label: item.name });
+        setBulkRenderTargetId(item.id);
 
-    const filename = `ALL_${activeMode.toUpperCase()}_TIMETABLES_DEPARTMENT`;
-    await exportMultipleElementsToPdf(elementsToExport, filename, 'landscape');
-    setIsBulkExporting(false);
+        // Allow React to mount this single sheet cleanly into bulkSingleRef
+        await new Promise<void>((resolve) =>
+          requestAnimationFrame(() => setTimeout(resolve, 90))
+        );
+
+        const stagingEl = bulkSingleRef.current?.querySelector('.bulk-print-sheet') as HTMLElement | null;
+        if (stagingEl) {
+          await appendElementToPdf(pdf, stagingEl, item.name || `Schedule ${i + 1}`, i > 0, true);
+        }
+
+        // Yield between sheets so memory & main thread remain responsive
+        await new Promise((r) => setTimeout(r, 20));
+      }
+
+      const filename = `ALL_${activeMode.toUpperCase()}_TIMETABLES_DEPARTMENT`;
+      pdf.save(`${filename}.pdf`);
+      toast.success('PDF Exported', `Exported all ${currentList.length} ${activeMode.toUpperCase()} timetables cleanly.`);
+    } catch (err: any) {
+      console.error('Bulk sequential PDF export failed:', err);
+      toast.error('PDF Export Failed', err?.message || 'Could not generate bulk PDF.');
+    } finally {
+      setBulkRenderTargetId(null);
+      setIsBulkExporting(false);
+      setExportProgress(null);
+    }
   };
 
   const tabs = [
@@ -196,22 +242,26 @@ export function PrintStudio() {
       <div className="bg-surface border border-border rounded-2xl p-4 shadow-subtle flex flex-col md:flex-row items-start md:items-center justify-between gap-4 no-print">
         <div className="flex items-center gap-3 w-full md:w-auto">
           <Layers className="w-4 h-4 text-muted shrink-0" />
-          <div className="w-full md:w-72">
-            <Select
+          <div className="w-full md:w-80">
+            <SearchableSelect
               value={selectedTargetId}
               onValueChange={(val) => setSelectedTargetId(val)}
-            >
-              <SelectTrigger className="w-full">
-                <SelectValue placeholder="Select target entity" />
-              </SelectTrigger>
-              <SelectContent>
-                {currentList.map((item) => (
-                  <SelectItem key={item.id} value={item.id}>
-                    {item.name}
-                  </SelectItem>
-                ))}
-              </SelectContent>
-            </Select>
+              options={currentList.map((item) => ({
+                value: item.id,
+                label: item.name,
+              }))}
+              placeholder="Select target entity"
+              searchPlaceholder={
+                activeMode === 'ug'
+                  ? 'Search class...'
+                  : activeMode === 'lab'
+                  ? 'Search lab...'
+                  : activeMode === 'room'
+                  ? 'Search room...'
+                  : 'Search faculty...'
+              }
+              emptyMessage="No matching items found."
+            />
           </div>
           <span className="text-xs text-muted font-medium hidden sm:inline">
             ({currentList.length} total available)
@@ -290,6 +340,24 @@ export function PrintStudio() {
       </div>
 
       {/* Main Single Document Live Preview Container */}
+      {exportProgress && (
+        <div className="bg-indigo-50 border border-indigo-200 rounded-xl px-4 py-2.5 flex items-center justify-between gap-3 no-print">
+          <div className="flex items-center gap-2 text-xs font-bold text-indigo-950">
+            <span className="w-3.5 h-3.5 rounded-full border-2 border-indigo-600 border-t-transparent animate-spin shrink-0" />
+            <span>
+              Exporting {exportProgress.type} ({exportProgress.current} / {exportProgress.total}):{' '}
+              <span className="font-mono text-indigo-700">{exportProgress.label}</span>
+            </span>
+          </div>
+          <div className="w-32 h-1.5 bg-indigo-200 rounded-full overflow-hidden shrink-0">
+            <div
+              className="h-full bg-indigo-600 transition-all duration-150"
+              style={{ width: `${Math.round((exportProgress.current / exportProgress.total) * 100)}%` }}
+            />
+          </div>
+        </div>
+      )}
+
       {currentList.length === 0 ? (
         <div className="bg-surface border border-border rounded-2xl p-12 text-center shadow-subtle space-y-3">
           <div className="w-12 h-12 rounded-2xl bg-primary-light text-primary mx-auto flex items-center justify-center">
@@ -318,16 +386,16 @@ export function PrintStudio() {
         </div>
       )}
 
-      {/* Hidden container for generating all sheets during Bulk Export */}
-      <div
-        ref={bulkContainerRef}
-        style={{ position: 'absolute', top: -99999, left: -99999, width: '1200px' }}
-      >
-        {currentList.map((item) => (
-          <div key={item.id} className="bulk-print-sheet mb-8">
+      {/* Single-sheet off-screen staging container (renders 1 sheet at a time during Bulk PDF export) */}
+      {bulkRenderTargetId && (
+        <div
+          ref={bulkSingleRef}
+          style={{ position: 'fixed', top: -99999, left: -99999, width: '1200px', pointerEvents: 'none' }}
+        >
+          <div className="bulk-print-sheet">
             <PrintPreviewSheet
               mode={activeMode}
-              targetId={item.id}
+              targetId={bulkRenderTargetId}
               classes={classes}
               labs={labs}
               rooms={rooms}
@@ -336,8 +404,8 @@ export function PrintStudio() {
               assignments={assignments}
             />
           </div>
-        ))}
-      </div>
+        </div>
+      )}
     </div>
   );
 }

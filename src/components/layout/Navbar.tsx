@@ -3,7 +3,7 @@
 import React, { useState } from 'react';
 import Link from 'next/link';
 import { usePathname, useRouter } from 'next/navigation';
-import { Calendar, Printer, Database, LayoutGrid, Sparkles, RotateCcw, Building2, LogOut, User, Lock, AlertTriangle, Eye, EyeOff } from 'lucide-react';
+import { Calendar, Printer, Database, LayoutGrid, Sparkles, RotateCcw, Building2, LogOut, User, Lock, AlertTriangle, Eye, EyeOff, BarChart3 } from 'lucide-react';
 import { useTimetableStore } from '@/lib/store';
 import { useAuthStore } from '@/lib/auth-store';
 import { INSTITUTION_INFO } from '@/lib/constants';
@@ -33,6 +33,7 @@ export function Navbar() {
     { href: '/select', label: 'Hub', icon: LayoutGrid },
     { href: '/schedule', label: 'Schedule Timetable', icon: Calendar },
     { href: '/print', label: 'Print / Export', icon: Printer },
+    { href: '/analytics', label: 'Faculty Analytics', icon: BarChart3 },
     { href: '/data', label: 'Manage Data', icon: Database },
   ];
 

@@ -5,13 +5,7 @@ import { Users, FlaskConical, DoorOpen, Layers, BarChart2 } from 'lucide-react';
 import { useTimetableStore } from '@/lib/store';
 import { TargetType } from '@/types/timetable';
 import { Badge } from '@/components/ui/Badge';
-import {
-  Select,
-  SelectContent,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-} from '@/components/ui/select';
+import { SearchableSelect } from '@/components/ui/SearchableSelect';
 import { cn } from '@/lib/utils';
 
 export function TargetSelector() {
@@ -120,22 +114,44 @@ export function TargetSelector() {
       <div className="flex flex-wrap items-center gap-3 w-full md:w-auto">
         <div className="flex items-center gap-2 flex-1 md:flex-initial">
           <Layers className="w-4 h-4 text-muted shrink-0" />
-          <div className="w-full md:w-72">
-            <Select
+          <div className="w-full md:w-80">
+            <SearchableSelect
               value={selectedTargetId}
               onValueChange={(val) => setSelectedTarget(selectedTargetType, val)}
-            >
-              <SelectTrigger className="w-full">
-                <SelectValue placeholder="Select target entity" />
-              </SelectTrigger>
-              <SelectContent>
-                {currentTargets.map((item) => (
-                  <SelectItem key={item.id} value={item.id}>
-                    {item.name}
-                  </SelectItem>
-                ))}
-              </SelectContent>
-            </Select>
+              options={currentTargets.map((item) => {
+                if (selectedTargetType === 'class') {
+                  const c = item as typeof classes[number];
+                  return {
+                    value: c.id,
+                    label: c.name,
+                    code: c.section ? `Sec ${c.section}` : undefined,
+                    badge: c.semester ? `Sem ${c.semester}` : undefined,
+                  };
+                }
+                if (selectedTargetType === 'lab') {
+                  return {
+                    value: item.id,
+                    label: item.name,
+                  };
+                }
+                const r = item as typeof rooms[number];
+                return {
+                  value: r.id,
+                  label: r.name,
+                  code: r.building || undefined,
+                  badge: r.capacity ? `${r.capacity} Seats` : undefined,
+                };
+              })}
+              placeholder={`Select ${selectedTargetType === 'class' ? 'Class' : selectedTargetType === 'lab' ? 'Lab' : 'Room'}`}
+              searchPlaceholder={
+                selectedTargetType === 'class'
+                  ? 'Search class by name, section, or semester…'
+                  : selectedTargetType === 'lab'
+                  ? 'Search lab by name…'
+                  : 'Search room by name or building…'
+              }
+              emptyMessage={`No ${selectedTargetType}s found.`}
+            />
           </div>
         </div>
 

@@ -1,6 +1,7 @@
 'use client';
 
 import React, { useState, useRef, useEffect } from 'react';
+import Link from 'next/link';
 import * as XLSX from 'xlsx';
 
 import { motion } from 'framer-motion';
@@ -25,6 +26,7 @@ import {
   Eye,
   EyeOff,
   FileSpreadsheet,
+  BarChart3,
 } from 'lucide-react';
 
 import { useTimetableStore } from '@/lib/store';
@@ -1092,7 +1094,23 @@ export function DataManagementStudio() {
 
         {/* 4. Faculty Table */}
         {activeTab === 'faculty' && (
-          <div className="overflow-x-auto">
+          <div>
+            <div className="px-4 py-3 bg-surface-subtle/70 border-b border-border flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+              <div className="flex items-center gap-2 text-xs text-muted-foreground">
+                <BarChart3 className="w-4 h-4 text-primary shrink-0" />
+                <span>
+                  Track lecture vs. lab hours, weekly quota utilization, and overloaded faculty in real time.
+                </span>
+              </div>
+              <Link
+                href="/analytics"
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-primary/10 text-primary hover:bg-primary/15 border border-primary/20 text-xs font-bold transition-colors shrink-0 w-fit"
+              >
+                <BarChart3 className="w-3.5 h-3.5" />
+                Open Faculty Analytics
+              </Link>
+            </div>
+            <div className="overflow-x-auto">
             <table className="w-full text-left text-sm">
               <thead className="bg-surface-subtle border-b border-border text-xs font-bold text-muted-foreground uppercase tracking-wider">
                 <tr>
@@ -1193,6 +1211,7 @@ export function DataManagementStudio() {
                   })}
               </tbody>
             </table>
+          </div>
           </div>
         )}
 

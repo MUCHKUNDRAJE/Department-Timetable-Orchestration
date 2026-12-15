@@ -1,8 +1,8 @@
 'use client';
 
-import React from 'react';
+import React, { useState } from 'react';
 import Link from 'next/link';
-import { motion } from 'framer-motion';
+import { motion, LayoutGroup } from 'framer-motion';
 import {
   Plus,
   User,
@@ -15,6 +15,7 @@ import {
   ClipboardPaste,
   X,
   Share2,
+  GripVertical,
 } from 'lucide-react';
 import { useTimetableStore } from '@/lib/store';
 import { DAYS, TIME_SLOTS } from '@/lib/constants';
@@ -42,6 +43,10 @@ export function ScheduleGrid() {
   const copySlot = useTimetableStore((s) => s.copySlot);
   const clearCopiedSlot = useTimetableStore((s) => s.clearCopiedSlot);
   const addAssignment = useTimetableStore((s) => s.addAssignment);
+  const updateAssignment = useTimetableStore((s) => s.updateAssignment);
+
+  const [draggedAssignment, setDraggedAssignment] = useState<Assignment | null>(null);
+  const [dragOverTarget, setDragOverTarget] = useState<{ day: Day; slotId: number } | null>(null);
 
   const currentTargets =
     selectedTargetType === 'class'
@@ -124,37 +129,48 @@ export function ScheduleGrid() {
     toast.success('Slot Copied', `${label} copied to clipboard. Click Paste on any open slot.`);
   };
 
-  // Helper to paste copied slot directly into an empty slot
-  const handlePasteAtSlot = async (e: React.MouseEvent, day: Day, slotId: number) => {
-    e.stopPropagation();
-    if (!copiedSlot) return;
+  // Shared conflict validator for both Paste and Drag & Drop moves
+  const validateSlotPlacement = (
+    item: Pick<
+      Assignment,
+      'duration' | 'subjectId' | 'facultyId' | 'roomId' | 'labId' | 'classId' | 'labBatches' | 'multiSubjects' | 'advancedLabSubjects' | 'isRecess' | 'sharedClassIds'
+    >,
+    day: Day,
+    slotId: number,
+    excludeId?: string,
+    excludeSharedGroupId?: string
+  ): string[] => {
+    const errors: string[] = [];
+    const dur = item.duration || 1;
 
-    const dur = copiedSlot.duration || 1;
     if (dur === 2 && slotId >= 7) {
-      toast.error('Cannot Paste 2-Hour Slot', 'A 2-hour session cannot start at the 4:00 PM - 5:00 PM slot.');
-      return;
+      errors.push('A 2-hour session cannot start at the 4:00 PM - 5:00 PM slot.');
+      return errors;
     }
 
-    // Check if target is already occupied across [slotId, slotId + dur)
-    const targetConflict = relevantAssignments.find(
-      (a) => a.day === day && Math.max(slotId, a.startSlot) < Math.min(slotId + dur, a.startSlot + a.duration)
+    const targetOverlap = relevantAssignments.find(
+      (a) =>
+        a.id !== excludeId &&
+        (!excludeSharedGroupId || a.sharedGroupId !== excludeSharedGroupId) &&
+        a.day === day &&
+        Math.max(slotId, a.startSlot) < Math.min(slotId + dur, a.startSlot + a.duration)
     );
-    if (targetConflict) {
-      toast.error('Target Slot Busy', 'The destination time range overlaps with an already scheduled session.');
-      return;
+    if (targetOverlap) {
+      errors.push('Destination time range overlaps with an already scheduled session.');
+      return errors;
     }
 
-    // Determine target class IDs (replicate if copied slot was shared across classes and we are in class view)
-    const shareClassTargets =
-      selectedTargetType === 'class' && copiedSlot.sharedClassIds && copiedSlot.sharedClassIds.length > 1
-        ? Array.from(new Set([selectedTargetId, ...copiedSlot.sharedClassIds]))
-        : [selectedTargetId];
+    const shareTargets =
+      selectedTargetType === 'class' && item.sharedClassIds && item.sharedClassIds.length > 1
+        ? Array.from(new Set([selectedTargetId, ...item.sharedClassIds]))
+        : [];
 
-    // Check class availability for any replicated shared classes
-    if (shareClassTargets.length > 1) {
-      const busyClasses = shareClassTargets.filter((cid) =>
+    if (shareTargets.length > 1) {
+      const busyClasses = shareTargets.filter((cid) =>
         assignments.some(
           (a) =>
+            a.id !== excludeId &&
+            (!excludeSharedGroupId || a.sharedGroupId !== excludeSharedGroupId) &&
             a.day === day &&
             ((a.targetType === 'class' && a.targetId === cid) || a.classId === cid) &&
             Math.max(slotId, a.startSlot) < Math.min(slotId + dur, a.startSlot + a.duration)
@@ -164,22 +180,25 @@ export function ScheduleGrid() {
         const busyNames = busyClasses
           .map((cid) => classes.find((c) => c.id === cid)?.name || cid)
           .join(', ');
-        toast.error('Paste Conflict', `${busyNames} already has a session at ${day} Slot ${slotId + 1}. Opening editor.`);
-        openSlotEditor(day, slotId, dur, undefined, true);
-        return;
+        errors.push(`${busyNames} already has a session at ${day} Slot ${slotId + 1}.`);
+        return errors;
       }
     }
 
-    // Validate conflicts before saving directly
-    const errors: string[] = [];
-    const facAvail = getFacultyAvailabilityForSlot(day, slotId, dur, assignments, faculty, undefined, subjects, classes, labs, rooms);
-    const roomAvail = getRoomAvailabilityForSlot(day, slotId, dur, assignments, rooms, undefined, subjects, classes, faculty);
-    const labAvail = getLabAvailabilityForSlot(day, slotId, dur, assignments, labs, undefined, subjects, classes, faculty);
+    if (item.isRecess) return errors;
 
-    if (copiedSlot.isRecess) {
-      // No resource conflicts for recess
-    } else if (copiedSlot.advancedLabSubjects && copiedSlot.advancedLabSubjects.length > 0) {
-      for (const grp of copiedSlot.advancedLabSubjects) {
+    const facAvail = getFacultyAvailabilityForSlot(
+      day, slotId, dur, assignments, faculty, excludeId, subjects, classes, labs, rooms, excludeSharedGroupId
+    );
+    const roomAvail = getRoomAvailabilityForSlot(
+      day, slotId, dur, assignments, rooms, excludeId, subjects, classes, faculty, excludeSharedGroupId
+    );
+    const labAvail = getLabAvailabilityForSlot(
+      day, slotId, dur, assignments, labs, excludeId, subjects, classes, faculty, excludeSharedGroupId
+    );
+
+    if (item.advancedLabSubjects && item.advancedLabSubjects.length > 0) {
+      for (const grp of item.advancedLabSubjects) {
         for (const b of grp.batches) {
           if (b.facultyId) {
             const fa = facAvail.find((x) => x.faculty.id === b.facultyId);
@@ -191,8 +210,8 @@ export function ScheduleGrid() {
           }
         }
       }
-    } else if (copiedSlot.labBatches && copiedSlot.labBatches.length > 0) {
-      for (const b of copiedSlot.labBatches) {
+    } else if (item.labBatches && item.labBatches.length > 0) {
+      for (const b of item.labBatches) {
         if (b.facultyId) {
           const fa = facAvail.find((x) => x.faculty.id === b.facultyId);
           if (fa && !fa.isAvailable) errors.push(`Batch ${b.id} (${fa.faculty.name}): ${fa.conflictReason}`);
@@ -202,8 +221,8 @@ export function ScheduleGrid() {
           if (la && !la.isAvailable) errors.push(`Batch ${b.id} (${la.lab.name}): ${la.conflictReason}`);
         }
       }
-    } else if (copiedSlot.multiSubjects && copiedSlot.multiSubjects.length > 0) {
-      copiedSlot.multiSubjects.forEach((m, idx) => {
+    } else if (item.multiSubjects && item.multiSubjects.length > 0) {
+      item.multiSubjects.forEach((m, idx) => {
         if (m.facultyId) {
           const fa = facAvail.find((x) => x.faculty.id === m.facultyId);
           if (fa && !fa.isAvailable) errors.push(`Subject ${idx + 1} (${fa.faculty.name}): ${fa.conflictReason}`);
@@ -222,28 +241,110 @@ export function ScheduleGrid() {
         roomList: rooms,
         subjectList: subjects,
         assignmentToValidate: {
+          id: excludeId,
           day,
           startSlot: slotId,
           duration: dur,
           targetType: selectedTargetType,
           targetId: selectedTargetId,
-          facultyId: copiedSlot.facultyId || '',
-          subjectId: copiedSlot.subjectId || '',
-          roomId: selectedTargetType === 'class' ? copiedSlot.roomId : undefined,
-          labId: selectedTargetType === 'class' ? copiedSlot.labId : undefined,
-          classId: selectedTargetType !== 'class' ? copiedSlot.classId : undefined,
+          facultyId: item.facultyId || '',
+          subjectId: item.subjectId || '',
+          roomId: selectedTargetType === 'class' ? item.roomId : undefined,
+          labId: selectedTargetType === 'class' ? item.labId : undefined,
+          classId: selectedTargetType !== 'class' ? item.classId : undefined,
+          sharedGroupId: excludeSharedGroupId,
         },
       });
-      if (check.hasConflict) {
-        errors.push(...check.errors);
-      }
+      if (check.hasConflict) errors.push(...check.errors);
     }
 
+    return errors;
+  };
+
+  // Drag & Drop handlers
+  const handleDragStart = (e: React.DragEvent, assignment: Assignment) => {
+    e.dataTransfer.effectAllowed = 'move';
+    e.dataTransfer.setData('text/plain', assignment.id);
+    setDraggedAssignment(assignment);
+  };
+
+  const handleDragEnd = () => {
+    setDraggedAssignment(null);
+    setDragOverTarget(null);
+  };
+
+  const handleDragOverEmpty = (e: React.DragEvent, day: Day, slotId: number) => {
+    if (!draggedAssignment) return;
+    e.preventDefault();
+    e.dataTransfer.dropEffect = 'move';
+    if (!dragOverTarget || dragOverTarget.day !== day || dragOverTarget.slotId !== slotId) {
+      setDragOverTarget({ day, slotId });
+    }
+  };
+
+  const handleDragLeaveEmpty = (day: Day, slotId: number) => {
+    if (dragOverTarget?.day === day && dragOverTarget?.slotId === slotId) {
+      setDragOverTarget(null);
+    }
+  };
+
+  const handleDropOnSlot = async (e: React.DragEvent, day: Day, slotId: number) => {
+    e.preventDefault();
+    const draggedId = e.dataTransfer.getData('text/plain') || draggedAssignment?.id;
+    const source = assignments.find((a) => a.id === draggedId) || draggedAssignment;
+    setDraggedAssignment(null);
+    setDragOverTarget(null);
+
+    if (!source) return;
+    if (source.day === day && source.startSlot === slotId) return;
+
+    const errors = validateSlotPlacement(source, day, slotId, source.id, source.sharedGroupId);
     if (errors.length > 0) {
-      toast.error('Paste Conflict — Opening Editor', errors[0]);
-      openSlotEditor(day, slotId, dur, undefined, true);
+      toast.error('Cannot Move Slot Here', errors[0]);
       return;
     }
+
+    try {
+      const rowsToMove = source.sharedGroupId
+        ? assignments.filter((a) => a.sharedGroupId === source.sharedGroupId)
+        : [source];
+
+      for (const row of rowsToMove) {
+        await updateAssignment(row.id, { day, startSlot: slotId });
+      }
+
+      toast.success(
+        'Slot Moved',
+        `Moved to ${day} ${TIME_SLOTS[slotId]?.shortLabel || ''}${rowsToMove.length > 1 ? ` (${rowsToMove.length} shared classes)` : ''}.`
+      );
+    } catch (err: any) {
+      toast.error('Move Failed', err.message || 'Could not move slot.');
+    }
+  };
+
+  // Helper to paste copied slot directly into an empty slot (clears clipboard after 1 successful paste)
+  const handlePasteAtSlot = async (e: React.MouseEvent, day: Day, slotId: number) => {
+    e.stopPropagation();
+    if (!copiedSlot) return;
+
+    const dur = copiedSlot.duration || 1;
+    const errors = validateSlotPlacement(copiedSlot, day, slotId);
+
+    if (errors.length > 0) {
+      const isOverlap = errors[0].includes('overlaps') || errors[0].includes('4:00 PM');
+      if (isOverlap) {
+        toast.error('Cannot Paste Here', errors[0]);
+      } else {
+        toast.error('Paste Conflict — Opening Editor', errors[0]);
+        openSlotEditor(day, slotId, dur, undefined, true);
+      }
+      return;
+    }
+
+    const shareClassTargets =
+      selectedTargetType === 'class' && copiedSlot.sharedClassIds && copiedSlot.sharedClassIds.length > 1
+        ? Array.from(new Set([selectedTargetId, ...copiedSlot.sharedClassIds]))
+        : [selectedTargetId];
 
     try {
       const newSharedGroupId =
@@ -272,9 +373,11 @@ export function ScheduleGrid() {
         });
       }
 
+      const pastedLabel = copiedSlot.sourceLabel;
+      clearCopiedSlot();
       toast.success(
         'Slot Pasted',
-        `${copiedSlot.sourceLabel} pasted to ${day} ${TIME_SLOTS[slotId]?.shortLabel || ''}${shareClassTargets.length > 1 ? ` (${shareClassTargets.length} classes)` : ''}.`
+        `${pastedLabel} pasted to ${day} ${TIME_SLOTS[slotId]?.shortLabel || ''}${shareClassTargets.length > 1 ? ` (${shareClassTargets.length} classes)` : ''}.`
       );
     } catch (err: any) {
       toast.error('Paste Failed', err.message || 'Could not paste slot.');
@@ -340,6 +443,7 @@ export function ScheduleGrid() {
       )}
 
       <div className="bg-surface border border-border rounded-2xl shadow-subtle overflow-hidden">
+      <LayoutGroup>
       {/* Horizontally scrollable container for responsiveness */}
       <div className="overflow-x-auto">
         <div className="min-w-[1080px]">
@@ -402,13 +506,26 @@ export function ScheduleGrid() {
                           key={`${day}-${slot.id}`}
                           className="p-1.5 border-r border-border last:border-r-0 relative flex flex-col min-w-0 overflow-hidden col-span-1 bg-surface"
                         >
-                          <motion.div
-                            whileHover={{ scale: 1.02, y: -1 }}
-                            transition={{ duration: 0.15 }}
-                            onClick={() => openSlotEditor(day, slot.id, assignment.duration, assignment.id)}
-                            title={`Recess / Break Session (${TIME_SLOTS[slot.id]?.start} - ${TIME_SLOTS[slot.id]?.end})`}
-                            className="w-full h-[84px] min-h-[84px] max-h-[84px] rounded-xl p-2 flex flex-col justify-between cursor-pointer border transition-all duration-150 relative group min-w-0 overflow-hidden select-none bg-emerald-100/90 border-emerald-400 hover:border-emerald-500 hover:shadow-card text-black"
+                          <div
+                            draggable
+                            onDragStart={(e) => handleDragStart(e, assignment)}
+                            onDragEnd={handleDragEnd}
+                            className="w-full h-[84px]"
                           >
+                            <motion.div
+                              layout
+                              layoutId={`slot-${assignment.id}`}
+                              animate={{
+                                opacity: draggedAssignment?.id === assignment.id ? 0.45 : 1,
+                                scale: draggedAssignment?.id === assignment.id ? 0.96 : 1,
+                              }}
+                              whileHover={{ scale: 1.02, y: -1 }}
+                              whileTap={{ scale: 0.98 }}
+                              transition={{ type: 'spring', stiffness: 380, damping: 28 }}
+                              onClick={() => openSlotEditor(day, slot.id, assignment.duration, assignment.id)}
+                              title={`Recess / Break Session (${TIME_SLOTS[slot.id]?.start} - ${TIME_SLOTS[slot.id]?.end}) — Drag to move`}
+                              className="w-full h-[84px] min-h-[84px] max-h-[84px] rounded-xl p-2 flex flex-col justify-between cursor-grab active:cursor-grabbing border transition-colors duration-150 relative group min-w-0 overflow-hidden select-none bg-emerald-100/90 border-emerald-400 hover:border-emerald-500 hover:shadow-card text-black"
+                            >
                             {/* Top Row: RECESS Badge + Copy + Time */}
                             <div className="flex items-center justify-between gap-1 min-w-0">
                               <span className="font-mono text-[11px] font-black px-1.5 py-0.5 rounded tracking-wider shadow-xs shrink-0 bg-emerald-700 text-white uppercase">
@@ -448,6 +565,7 @@ export function ScheduleGrid() {
                               )}
                             </div>
                           </motion.div>
+                          </div>
                         </div>
                       );
                     }
@@ -485,13 +603,26 @@ export function ScheduleGrid() {
                           key={`${day}-${slot.id}`}
                           className="p-1.5 border-r border-border last:border-r-0 relative flex flex-col min-w-0 overflow-hidden col-span-2 bg-highlight-light/30"
                         >
-                          <motion.div
-                            whileHover={{ scale: 1.01, y: -1 }}
-                            transition={{ duration: 0.15 }}
-                            onClick={() => openSlotEditor(day, slot.id, assignment.duration, assignment.id)}
-                            title={`Advanced Lab | ${batchSummaries.join(' | ')} | Labs: ${usedLabNames || 'Lab'}${sharedClassLabel ? ` | Classes: ${sharedClassLabel}` : ''}`}
-                            className="w-full h-[84px] min-h-[84px] max-h-[84px] rounded-xl p-2 flex flex-col justify-between cursor-pointer border transition-all duration-150 relative group min-w-0 overflow-hidden select-none bg-gradient-to-r from-fuchsia-500/15 via-purple-500/10 to-indigo-500/15 border-highlight/50 hover:border-highlight hover:shadow-card"
+                          <div
+                            draggable
+                            onDragStart={(e) => handleDragStart(e, assignment)}
+                            onDragEnd={handleDragEnd}
+                            className="w-full h-[84px]"
                           >
+                            <motion.div
+                              layout
+                              layoutId={`slot-${assignment.id}`}
+                              animate={{
+                                opacity: draggedAssignment?.id === assignment.id ? 0.45 : 1,
+                                scale: draggedAssignment?.id === assignment.id ? 0.96 : 1,
+                              }}
+                              whileHover={{ scale: 1.01, y: -1 }}
+                              whileTap={{ scale: 0.98 }}
+                              transition={{ type: 'spring', stiffness: 380, damping: 28 }}
+                              onClick={() => openSlotEditor(day, slot.id, assignment.duration, assignment.id)}
+                              title={`Advanced Lab | ${batchSummaries.join(' | ')} | Labs: ${usedLabNames || 'Lab'}${sharedClassLabel ? ` | Classes: ${sharedClassLabel}` : ''} — Drag to move`}
+                              className="w-full h-[84px] min-h-[84px] max-h-[84px] rounded-xl p-2 flex flex-col justify-between cursor-grab active:cursor-grabbing border transition-colors duration-150 relative group min-w-0 overflow-hidden select-none bg-gradient-to-r from-fuchsia-500/15 via-purple-500/10 to-indigo-500/15 border-highlight/50 hover:border-highlight hover:shadow-card"
+                            >
                             <div className="flex items-center justify-between gap-1 min-w-0">
                               <div className="flex items-center gap-1 min-w-0">
                                 <span className="font-mono text-[10.5px] font-black px-1.5 py-0.5 rounded tracking-wider shadow-xs truncate bg-highlight text-white uppercase">
@@ -542,6 +673,7 @@ export function ScheduleGrid() {
                               )}
                             </div>
                           </motion.div>
+                          </div>
                         </div>
                       );
                     }
@@ -593,13 +725,26 @@ export function ScheduleGrid() {
                           key={`${day}-${slot.id}`}
                           className="p-1.5 border-r border-border last:border-r-0 relative flex flex-col min-w-0 overflow-hidden col-span-2 bg-highlight-light/30"
                         >
-                          <motion.div
-                            whileHover={{ scale: 1.01, y: -1 }}
-                            transition={{ duration: 0.15 }}
-                            onClick={() => openSlotEditor(day, slot.id, assignment.duration, assignment.id)}
-                            title={`4-Batch Practical Slot | A1[${facA1}], A2[${facA2}], A3[${facA3}], A4[${facA4}] | Labs: ${labA1}, ${labA2}, ${labA3}, ${labA4}`}
-                            className="w-full h-[84px] min-h-[84px] max-h-[84px] rounded-xl p-2 flex flex-col justify-between cursor-pointer border transition-all duration-150 relative group min-w-0 overflow-hidden select-none bg-gradient-to-r from-pink-500/15 via-purple-500/10 to-indigo-500/15 border-highlight/50 hover:border-highlight hover:shadow-card"
+                          <div
+                            draggable
+                            onDragStart={(e) => handleDragStart(e, assignment)}
+                            onDragEnd={handleDragEnd}
+                            className="w-full h-[84px]"
                           >
+                            <motion.div
+                              layout
+                              layoutId={`slot-${assignment.id}`}
+                              animate={{
+                                opacity: draggedAssignment?.id === assignment.id ? 0.45 : 1,
+                                scale: draggedAssignment?.id === assignment.id ? 0.96 : 1,
+                              }}
+                              whileHover={{ scale: 1.01, y: -1 }}
+                              whileTap={{ scale: 0.98 }}
+                              transition={{ type: 'spring', stiffness: 380, damping: 28 }}
+                              onClick={() => openSlotEditor(day, slot.id, assignment.duration, assignment.id)}
+                              title={`4-Batch Practical Slot | A1[${facA1}], A2[${facA2}], A3[${facA3}], A4[${facA4}] | Labs: ${labA1}, ${labA2}, ${labA3}, ${labA4} — Drag to move`}
+                              className="w-full h-[84px] min-h-[84px] max-h-[84px] rounded-xl p-2 flex flex-col justify-between cursor-grab active:cursor-grabbing border transition-colors duration-150 relative group min-w-0 overflow-hidden select-none bg-gradient-to-r from-pink-500/15 via-purple-500/10 to-indigo-500/15 border-highlight/50 hover:border-highlight hover:shadow-card"
+                            >
                             {/* Top Row: LAB - Subject Initials + Time */}
                             <div className="flex items-center justify-between gap-1 min-w-0">
                               <div className="flex items-center gap-1.5 min-w-0">
@@ -651,6 +796,7 @@ export function ScheduleGrid() {
                               )}
                             </div>
                           </motion.div>
+                          </div>
                         </div>
                       );
                     }
@@ -691,24 +837,34 @@ export function ScheduleGrid() {
                           key={`${day}-${slot.id}`}
                           className="p-1.5 border-r border-border last:border-r-0 relative flex flex-col min-w-0 overflow-hidden col-span-1 bg-surface"
                         >
-                          <motion.div
-                            whileHover={{ scale: 1.02, y: -1 }}
-                            transition={{ duration: 0.15 }}
-                            onClick={() => openSlotEditor(day, slot.id, assignment.duration, assignment.id)}
-                            title={`Multi-Subject (1 Hr) | ${tooltipParts.join(' | ')}`}
-                            className="w-full h-[84px] min-h-[84px] max-h-[84px] rounded-xl p-2 flex flex-col justify-between cursor-pointer border transition-all duration-150 relative group min-w-0 overflow-hidden select-none bg-gradient-to-br from-violet-500/15 via-indigo-500/10 to-sky-500/10 border-violet-400/50 hover:border-violet-500 hover:shadow-card"
+                          <div
+                            draggable
+                            onDragStart={(e) => handleDragStart(e, assignment)}
+                            onDragEnd={handleDragEnd}
+                            className="w-full h-[84px]"
                           >
-                            {/* Top Row: Combined Subject Initials + Count Badge + Time */}
+                            <motion.div
+                              layout
+                              layoutId={`slot-${assignment.id}`}
+                              animate={{
+                                opacity: draggedAssignment?.id === assignment.id ? 0.45 : 1,
+                                scale: draggedAssignment?.id === assignment.id ? 0.96 : 1,
+                              }}
+                              whileHover={{ scale: 1.02, y: -1 }}
+                              whileTap={{ scale: 0.98 }}
+                              transition={{ type: 'spring', stiffness: 380, damping: 28 }}
+                              onClick={() => openSlotEditor(day, slot.id, assignment.duration, assignment.id)}
+                              title={`Multi-Subject (1 Hr) | ${tooltipParts.join(' | ')} — Drag to move`}
+                              className="w-full min-h-[84px] h-full rounded-xl p-1.5 flex flex-col justify-between gap-1 cursor-grab active:cursor-grabbing border transition-colors duration-150 relative group min-w-0 overflow-hidden select-none bg-gradient-to-br from-violet-500/15 via-indigo-500/10 to-sky-500/10 border-violet-400/50 hover:border-violet-500 hover:shadow-card"
+                            >
+                            {/* Top Row: Count & Share Badges + Copy + Time */}
                             <div className="flex items-center justify-between gap-1 min-w-0">
                               <div className="flex items-center gap-1 min-w-0">
-                                <span className="font-mono text-[10.5px] font-black px-1.5 py-0.5 rounded tracking-tight shadow-xs truncate bg-violet-600 text-white">
-                                  {combinedSubjects}
-                                </span>
-                                <span className="text-[8.5px] font-extrabold uppercase text-violet-800 bg-violet-200/80 px-1 py-0.2 rounded shrink-0">
-                                  {msEntries.length}S
+                                <span className="text-[8.5px] font-extrabold uppercase text-violet-900 bg-violet-200/90 px-1.5 py-0.2 rounded shrink-0">
+                                  {msEntries.length} Subj
                                 </span>
                                 {isSharedSlot && (
-                                  <span className="text-[8px] font-extrabold uppercase text-sky-800 bg-sky-100 border border-sky-300 px-1 py-0.2 rounded shrink-0 flex items-center gap-0.5">
+                                  <span className="text-[8.5px] font-extrabold uppercase text-sky-800 bg-sky-100 border border-sky-300 px-1 py-0.2 rounded shrink-0 flex items-center gap-0.5">
                                     <Share2 className="w-2 h-2" />
                                     {assignment.sharedClassIds?.length || 2}C
                                   </span>
@@ -723,39 +879,49 @@ export function ScheduleGrid() {
                                 >
                                   <Copy className="w-2.5 h-2.5" />
                                 </button>
-                                <span className="text-[10px] font-mono text-muted flex items-center gap-0.5 opacity-70 group-hover:opacity-100 shrink-0">
+                                <span className="text-[9.5px] font-mono text-muted flex items-center gap-0.5 opacity-75 group-hover:opacity-100 shrink-0">
                                   <Clock className="w-2.5 h-2.5" />
                                   {TIME_SLOTS[slot.id]?.shortLabel}
                                 </span>
                               </div>
                             </div>
 
-                            {/* Middle Row: Faculties & Rooms */}
-                            <div className="my-auto flex items-center justify-between gap-1 font-mono text-[10px] font-bold text-foreground min-w-0">
-                              {combinedFaculties && (
+                            {/* Dedicated Full-Width Subject Pills Row (all subjects clearly visible) */}
+                            <div className="flex flex-wrap items-center gap-1 min-w-0">
+                              {msEntries.map((entry, idx) => (
+                                <span
+                                  key={idx}
+                                  className="font-mono text-[9.5px] font-black px-1.5 py-0.5 rounded bg-violet-600 text-white shadow-2xs leading-none"
+                                >
+                                  {entry.abbr}
+                                </span>
+                              ))}
+                            </div>
+
+                            {/* Bottom Row: Faculties & Rooms */}
+                            <div className="flex items-center justify-between gap-1 font-mono text-[9.5px] font-bold text-foreground border-t border-border/60 pt-0.5 min-w-0">
+                              {combinedFaculties ? (
                                 <div className="flex items-center gap-0.5 text-primary truncate">
                                   <User className="w-2.5 h-2.5 shrink-0 opacity-80" />
                                   <span className="truncate">{combinedFaculties}</span>
                                 </div>
+                              ) : (
+                                <span className="truncate text-[9px] text-muted">{combinedCodes}</span>
                               )}
                               {combinedRooms && (
-                                <div className="flex items-center gap-0.5 text-muted-foreground truncate text-[9.5px] ml-auto">
+                                <div className="flex items-center gap-0.5 text-muted-foreground truncate text-[9px] ml-auto">
                                   <MapPin className="w-2.5 h-2.5 shrink-0 text-muted" />
                                   <span className="truncate font-semibold">{combinedRooms}</span>
                                 </div>
                               )}
-                            </div>
-
-                            {/* Bottom Row: Combined Codes & Class info */}
-                            <div className="flex items-center justify-between text-[9px] text-muted font-mono border-t border-border/60 pt-0.5 min-w-0">
-                              <span className="truncate">{combinedCodes || `${msEntries.length} Subjects`}</span>
-                              {selectedTargetType !== 'class' && (sharedClassLabel || attendingClass) && (
-                                <span className="text-primary font-bold truncate max-w-[75px]">
+                              {selectedTargetType !== 'class' && (sharedClassLabel || attendingClass) && !combinedRooms && (
+                                <span className="text-primary font-bold truncate max-w-[70px] ml-auto text-[9px]">
                                   {sharedClassLabel || attendingClass?.name.split(' ')[0]}
                                 </span>
                               )}
                             </div>
                           </motion.div>
+                          </div>
                         </div>
                       );
                     }
@@ -789,21 +955,35 @@ export function ScheduleGrid() {
                             : 'col-span-1 bg-surface'
                         )}
                       >
-                        <motion.div
-                          whileHover={{ scale: 1.02, y: -1 }}
-                          transition={{ duration: 0.15 }}
-                          onClick={() => openSlotEditor(day, slot.id, assignment.duration, assignment.id)}
-                          title={`${assignedSubject?.name || 'Faculty Allocation'} (${assignedSubject?.code || 'No Subject'}) | Faculty: ${assignedFaculty?.name || 'No Faculty'} | Venue: ${assignedLab?.name || assignedRoom?.name || 'Classroom'}${sharedClassLabel ? ` | Classes: ${sharedClassLabel}` : ''}`}
-                          className={cn(
-                            'w-full h-[84px] min-h-[84px] max-h-[84px] rounded-xl p-2 flex flex-col justify-between cursor-pointer border transition-all duration-150 relative group min-w-0 overflow-hidden select-none',
-                            isLab
-                              ? 'bg-gradient-to-r from-pink-500/15 via-purple-500/10 to-indigo-500/15 border-highlight/50 hover:border-highlight hover:shadow-card'
-                              : 'bg-primary-light/50 border-primary/25 hover:border-primary/70 hover:shadow-card'
-                          )}
+                        <div
+                          draggable
+                          onDragStart={(e) => handleDragStart(e, assignment)}
+                          onDragEnd={handleDragEnd}
+                          className="w-full h-[84px]"
                         >
+                          <motion.div
+                            layout
+                            layoutId={`slot-${assignment.id}`}
+                            animate={{
+                              opacity: draggedAssignment?.id === assignment.id ? 0.45 : 1,
+                              scale: draggedAssignment?.id === assignment.id ? 0.96 : 1,
+                            }}
+                            whileHover={{ scale: 1.02, y: -1 }}
+                            whileTap={{ scale: 0.98 }}
+                            transition={{ type: 'spring', stiffness: 380, damping: 28 }}
+                            onClick={() => openSlotEditor(day, slot.id, assignment.duration, assignment.id)}
+                            title={`${assignedSubject?.name || 'Faculty Allocation'} (${assignedSubject?.code || 'No Subject'}) | Faculty: ${assignedFaculty?.name || 'No Faculty'}${venueDisplay ? ` | Venue: ${venueDisplay}` : ''}${sharedClassLabel ? ` | Classes: ${sharedClassLabel}` : ''} — Drag to move`}
+                            className={cn(
+                              'w-full h-[84px] min-h-[84px] max-h-[84px] rounded-xl p-2 flex flex-col justify-between cursor-grab active:cursor-grabbing border transition-colors duration-150 relative group min-w-0 overflow-hidden select-none',
+                              isLab
+                                ? 'bg-gradient-to-r from-pink-500/15 via-purple-500/10 to-indigo-500/15 border-highlight/50 hover:border-highlight hover:shadow-card'
+                                : 'bg-primary-light/50 border-primary/25 hover:border-primary/70 hover:shadow-card'
+                            )}
+                          >
                           {/* Top Row: Subject initials + duration/shared indicator + Copy + Time */}
                           <div className="flex items-center justify-between gap-1 min-w-0">
                             <div className="flex items-center gap-1 min-w-0">
+                              <GripVertical className="w-2.5 h-2.5 opacity-0 group-hover:opacity-60 shrink-0 text-muted-foreground" />
                               <span
                                 className={cn(
                                   'font-mono text-xs font-black px-1.5 py-0.5 rounded tracking-wider shadow-xs shrink-0',
@@ -872,27 +1052,52 @@ export function ScheduleGrid() {
                             )}
                           </div>
                         </motion.div>
+                        </div>
                       </div>
                     );
                   }
 
-                  // Empty Slot
+                  // Empty Slot (also acts as animated Drag & Drop target + Quick Paste slot)
                   const isLabTarget = selectedTargetType === 'lab';
+                  const isHoveredDrop = dragOverTarget?.day === day && dragOverTarget?.slotId === slot.id;
                   return (
                     <div
                       key={`${day}-${slot.id}`}
+                      onDragOver={(e) => handleDragOverEmpty(e, day, slot.id)}
+                      onDragLeave={() => handleDragLeaveEmpty(day, slot.id)}
+                      onDrop={(e) => handleDropOnSlot(e, day, slot.id)}
                       className="p-1.5 border-r border-border last:border-r-0 col-span-1 min-w-0 overflow-hidden"
                     >
-                      <div className="relative w-full h-[84px] min-h-[84px] max-h-[84px]">
+                      <motion.div
+                        animate={{
+                          scale: isHoveredDrop ? 1.03 : 1,
+                        }}
+                        transition={{ type: 'spring', stiffness: 420, damping: 26 }}
+                        className="relative w-full h-[84px] min-h-[84px] max-h-[84px]"
+                      >
                         <button
                           onClick={() => openSlotEditor(day, slot.id, isLabTarget ? 2 : 1)}
-                          className="w-full h-full rounded-xl border border-dashed border-border hover:border-accent hover:bg-accent-light/30 transition-all flex flex-col items-center justify-center text-muted hover:text-primary gap-1 group slot-dashed-pattern min-w-0"
+                          className={cn(
+                            'w-full h-full rounded-xl border border-dashed transition-all flex flex-col items-center justify-center gap-1 group slot-dashed-pattern min-w-0',
+                            isHoveredDrop
+                              ? 'border-primary bg-primary/15 text-primary ring-2 ring-primary/30'
+                              : draggedAssignment
+                              ? 'border-primary/40 bg-primary-light/20 text-primary/80'
+                              : 'border-border hover:border-accent hover:bg-accent-light/30 text-muted hover:text-primary'
+                          )}
                         >
-                          <div className="w-5 h-5 rounded-full bg-surface border border-border group-hover:border-accent group-hover:bg-primary group-hover:text-white flex items-center justify-center shadow-xs transition-colors">
+                          <div
+                            className={cn(
+                              'w-5 h-5 rounded-full border flex items-center justify-center shadow-xs transition-colors',
+                              isHoveredDrop
+                                ? 'bg-primary text-white border-primary'
+                                : 'bg-surface border-border group-hover:border-accent group-hover:bg-primary group-hover:text-white'
+                            )}
+                          >
                             <Plus className="w-3 h-3" />
                           </div>
-                          <span className="text-[10px] font-medium opacity-60 group-hover:opacity-100 truncate max-w-[90%]">
-                            {isLabTarget ? '+ 2h Lab' : '+ Add Slot'}
+                          <span className="text-[10px] font-medium opacity-70 group-hover:opacity-100 truncate max-w-[90%]">
+                            {isHoveredDrop ? 'Drop Here' : isLabTarget ? '+ 2h Lab' : '+ Add Slot'}
                           </span>
                         </button>
                         {copiedSlot && (
@@ -906,7 +1111,7 @@ export function ScheduleGrid() {
                             Paste
                           </button>
                         )}
-                      </div>
+                      </motion.div>
                     </div>
                   );
                 })}
@@ -915,6 +1120,7 @@ export function ScheduleGrid() {
           })}
         </div>
       </div>
+      </LayoutGroup>
     </div>
     </div>
   );

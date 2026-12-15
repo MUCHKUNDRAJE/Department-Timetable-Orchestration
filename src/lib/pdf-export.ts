@@ -1,5 +1,5 @@
 import jsPDF from 'jspdf';
-import { toPng } from 'html-to-image';
+import { toJpeg, toPng } from 'html-to-image';
 
 const CAPTURE_WIDTH = 1200; // Fixed render width — matches the standard sheet max-w-[1200px]
 
@@ -8,7 +8,10 @@ const CAPTURE_WIDTH = 1200; // Fixed render width — matches the standard sheet
  * html-to-image always has stable, accurate scrollWidth/scrollHeight to capture.
  * Prevents clipping caused by the live element being inside a constrained container.
  */
-async function captureElement(element: HTMLElement): Promise<{ dataUrl: string; w: number; h: number }> {
+async function captureElement(
+  element: HTMLElement,
+  useJpeg = false
+): Promise<{ dataUrl: string; w: number; h: number; format: 'JPEG' | 'PNG' }> {
   const container = document.createElement('div');
   container.style.cssText = [
     'position:fixed',
@@ -30,40 +33,44 @@ async function captureElement(element: HTMLElement): Promise<{ dataUrl: string; 
   container.appendChild(clone);
   document.body.appendChild(container);
 
-  // Allow layout to settle
-  await new Promise((r) => setTimeout(r, 180));
+  try {
+    await new Promise((r) => setTimeout(r, useJpeg ? 70 : 140));
+    const w = clone.scrollWidth || CAPTURE_WIDTH;
+    const h = clone.scrollHeight;
 
-  const w = clone.scrollWidth || CAPTURE_WIDTH;
-  const h = clone.scrollHeight;
+    if (typeof document !== 'undefined' && document.fonts) {
+      await document.fonts.ready;
+    }
 
-  if (typeof document !== 'undefined' && document.fonts) {
-    await document.fonts.ready;
+    const opts = {
+      quality: useJpeg ? 0.92 : 1.0,
+      pixelRatio: useJpeg ? 1.5 : 2,
+      backgroundColor: '#ffffff',
+      cacheBust: false,
+      canvasWidth: w,
+      canvasHeight: h,
+      width: w,
+      height: h,
+    };
+
+    const dataUrl = useJpeg ? await toJpeg(clone, opts) : await toPng(clone, opts);
+    return { dataUrl, w, h, format: useJpeg ? 'JPEG' : 'PNG' };
+  } finally {
+    if (document.body.contains(container)) {
+      document.body.removeChild(container);
+    }
   }
-
-  const dataUrl = await toPng(clone, {
-    quality: 1.0,
-    pixelRatio: 2,
-    backgroundColor: '#ffffff',
-    cacheBust: true,
-    canvasWidth: w,
-    canvasHeight: h,
-    width: w,
-    height: h,
-  });
-
-  document.body.removeChild(container);
-  return { dataUrl, w, h };
 }
 
 /**
  * Captures a specific section (identified by data-section attribute) of an element.
- * The clone is rendered at full sheet width so layout is stable, then only the
- * target section node is captured as a PNG.
+ * Always cleans up its off-screen clone immediately to prevent DOM/memory leaks.
  */
 async function captureElementSection(
   element: HTMLElement,
-  sectionAttr: string
-): Promise<{ dataUrl: string; w: number; h: number }> {
+  sectionAttr: string,
+  useJpeg = false
+): Promise<{ dataUrl: string; w: number; h: number; format: 'JPEG' | 'PNG' }> {
   const container = document.createElement('div');
   container.style.cssText = [
     'position:fixed',
@@ -86,31 +93,36 @@ async function captureElementSection(
   container.appendChild(clone);
   document.body.appendChild(container);
 
-  await new Promise((r) => setTimeout(r, 220));
-  if (typeof document !== 'undefined' && document.fonts) {
-    await document.fonts.ready;
+  try {
+    await new Promise((r) => setTimeout(r, useJpeg ? 70 : 160));
+    if (typeof document !== 'undefined' && document.fonts) {
+      await document.fonts.ready;
+    }
+
+    const sectionEl = clone.querySelector(`[data-section="${sectionAttr}"]`) as HTMLElement | null;
+    const targetEl: HTMLElement = sectionEl || clone;
+
+    const w = targetEl.scrollWidth || CAPTURE_WIDTH;
+    const h = targetEl.scrollHeight;
+
+    const opts = {
+      quality: useJpeg ? 0.92 : 1.0,
+      pixelRatio: useJpeg ? 1.5 : 2,
+      backgroundColor: '#ffffff',
+      cacheBust: false,
+      canvasWidth: w,
+      canvasHeight: h,
+      width: w,
+      height: h,
+    };
+
+    const dataUrl = useJpeg ? await toJpeg(targetEl, opts) : await toPng(targetEl, opts);
+    return { dataUrl, w, h, format: useJpeg ? 'JPEG' : 'PNG' };
+  } finally {
+    if (document.body.contains(container)) {
+      document.body.removeChild(container);
+    }
   }
-
-  // Find the labelled section inside the clone
-  const sectionEl = clone.querySelector(`[data-section="${sectionAttr}"]`) as HTMLElement | null;
-  const targetEl: HTMLElement = sectionEl || clone;
-
-  const w = targetEl.scrollWidth || CAPTURE_WIDTH;
-  const h = targetEl.scrollHeight;
-
-  const dataUrl = await toPng(targetEl, {
-    quality: 1.0,
-    pixelRatio: 2,
-    backgroundColor: '#ffffff',
-    cacheBust: true,
-    canvasWidth: w,
-    canvasHeight: h,
-    width: w,
-    height: h,
-  });
-
-  document.body.removeChild(container);
-  return { dataUrl, w, h };
 }
 
 /**
@@ -121,7 +133,8 @@ function addImagePage(
   dataUrl: string,
   imgW: number,
   imgH: number,
-  footerLabel?: string
+  footerLabel?: string,
+  format: 'JPEG' | 'PNG' = 'PNG'
 ) {
   const pageWidth = pdf.internal.pageSize.getWidth();
   const pageHeight = pdf.internal.pageSize.getHeight();
@@ -135,7 +148,7 @@ function addImagePage(
   const offsetX = margin + (availableWidth - renderWidth) / 2;
   const offsetY = margin + (availableHeight - renderHeight) / 2;
 
-  pdf.addImage(dataUrl, 'PNG', offsetX, offsetY, renderWidth, renderHeight, undefined, 'FAST');
+  pdf.addImage(dataUrl, format, offsetX, offsetY, renderWidth, renderHeight, undefined, 'FAST');
 
   // Footer watermark
   pdf.setFont('helvetica', 'normal');
@@ -185,10 +198,41 @@ export async function exportElementToPdf(
 }
 
 /**
- * Bulk Multi-page PDF Snapshot Exporter.
- *
- * twoPage = true  (default): Each entity gets 2 pages — grid + labels.
- * twoPage = false           : Each entity gets 1 page.
+ * Creates a new jsPDF document instance for incremental 1-by-1 bulk generation.
+ */
+export function createPdfDocument(orientation: 'landscape' | 'portrait' = 'landscape') {
+  return new jsPDF({ orientation, unit: 'mm', format: 'a4' });
+}
+
+/**
+ * Captures and appends a single rendered element (grid + labels, or full sheet)
+ * to an existing jsPDF instance using compressed JPEG so multi-entity PDFs do not OOM-crash.
+ */
+export async function appendElementToPdf(
+  pdf: jsPDF,
+  element: HTMLElement,
+  title: string,
+  addLeadingPageBreak: boolean,
+  twoPage = true
+): Promise<void> {
+  if (addLeadingPageBreak) pdf.addPage();
+
+  if (twoPage) {
+    const { dataUrl: gridUrl, w: gW, h: gH, format: gFmt } = await captureElementSection(element, 'grid', true);
+    addImagePage(pdf, gridUrl, gW, gH, `${title} · Page 1 — Timetable Grid`, gFmt);
+
+    pdf.addPage();
+    const { dataUrl: labelsUrl, w: lW, h: lH, format: lFmt } = await captureElementSection(element, 'labels', true);
+    addImagePage(pdf, labelsUrl, lW, lH, `${title} · Page 2 — Subject & Faculty Reference`, lFmt);
+  } else {
+    const { dataUrl, w, h, format } = await captureElement(element, true);
+    addImagePage(pdf, dataUrl, w, h, title, format);
+  }
+}
+
+/**
+ * Bulk Multi-page PDF Snapshot Exporter (fallback when pre-mounted elements are passed).
+ * Uses compressed JPEG + yields between elements.
  */
 export async function exportMultipleElementsToPdf(
   elements: { element: HTMLElement; title: string }[],
@@ -197,25 +241,12 @@ export async function exportMultipleElementsToPdf(
   twoPage = true
 ) {
   try {
-    const pdf = new jsPDF({ orientation, unit: 'mm', format: 'a4' });
+    const pdf = createPdfDocument(orientation);
 
     for (let i = 0; i < elements.length; i++) {
       const { element, title } = elements[i];
-      if (i > 0) pdf.addPage();
-
-      if (twoPage) {
-        // Page A: Timetable grid
-        const { dataUrl: gridUrl, w: gW, h: gH } = await captureElementSection(element, 'grid');
-        addImagePage(pdf, gridUrl, gW, gH, `${title} · Page 1 — Timetable Grid`);
-
-        // Page B: Labels / Reference
-        pdf.addPage();
-        const { dataUrl: labelsUrl, w: lW, h: lH } = await captureElementSection(element, 'labels');
-        addImagePage(pdf, labelsUrl, lW, lH, `${title} · Page 2 — Subject & Faculty Reference`);
-      } else {
-        const { dataUrl, w, h } = await captureElement(element);
-        addImagePage(pdf, dataUrl, w, h, title);
-      }
+      await appendElementToPdf(pdf, element, title, i > 0, twoPage);
+      await new Promise((r) => setTimeout(r, 15));
     }
 
     pdf.save(`${filename}.pdf`);

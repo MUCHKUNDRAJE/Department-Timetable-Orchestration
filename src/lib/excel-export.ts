@@ -61,6 +61,42 @@ function buildSubjectColorMap(subjectIds: string[]): Map<string, string> {
   return map;
 }
 
+function getUniqueSheetName(workbook: ExcelJS.Workbook, rawName: string, fallback = 'Sheet'): string {
+  const sanitized = (rawName || '')
+    .replace(/[\\/*?:[\]']/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+  const base = (sanitized || fallback).slice(0, 31).trim() || fallback;
+
+  const isTaken = (name: string) =>
+    workbook.worksheets.some((w) => w.name.toLowerCase() === name.toLowerCase());
+
+  if (!isTaken(base)) return base;
+
+  let counter = 2;
+  while (counter < 999) {
+    const suffix = ` (${counter})`;
+    const candidate = `${base.slice(0, 31 - suffix.length).trim()}${suffix}`;
+    if (!isTaken(candidate)) return candidate;
+    counter++;
+  }
+  return `${base.slice(0, 24)}_${Date.now().toString().slice(-6)}`;
+}
+
+function collectUsedSubjectIds(list: Assignment[]): string[] {
+  const set = new Set<string>();
+  list.forEach((a) => {
+    if (a.subjectId) set.add(a.subjectId);
+    a.labBatches?.forEach((b) => { if (b.subjectId) set.add(b.subjectId); });
+    a.multiSubjects?.forEach((m) => { if (m.subjectId) set.add(m.subjectId); });
+    a.advancedLabSubjects?.forEach((g) => { if (g.subjectId) set.add(g.subjectId); });
+  });
+  return Array.from(set);
+}
+
+const YIELD_MS = 12;
+const yieldToMain = () => new Promise<void>((resolve) => setTimeout(resolve, YIELD_MS));
+
 // Standard Thin Border
 const THIN_BORDER: Partial<ExcelJS.Borders> = {
   top: { style: 'thin', color: { argb: COLORS.BORDER_COLOR } },
@@ -143,11 +179,10 @@ async function buildClassWorksheet(workbook: ExcelJS.Workbook, params: BuildShee
     });
   const subjectColorMap = buildSubjectColorMap(usedSubjectIdsOrdered);
 
-  // Safe sheet name (max 31 chars, no special characters like : / \ ? * [ ])
+  // Safe unique sheet name (max 31 chars, no invalid Excel characters)
   const semRoman = cls.semester === 3 ? 'III' : cls.semester === 4 ? 'IV' : cls.semester === 5 ? 'V' : cls.semester === 6 ? 'VI' : cls.semester === 7 ? 'VII' : cls.semester === 8 ? 'VIII' : `${cls.semester}`;
   const deptShort = cls.department?.includes('Computer') ? 'CT' : cls.department?.includes('Data') ? 'AIDS' : 'SEC';
-  const rawSheetName = `${semRoman} ${deptShort}-${cls.section}`.replace(/[\\/*?:[\]]/g, '');
-  const sheetName = rawSheetName.slice(0, 31) || `Sem-${cls.semester}-${cls.section}`;
+  const sheetName = getUniqueSheetName(workbook, `${semRoman} ${deptShort}-${cls.section}`, `Sem-${cls.semester}-${cls.section}`);
 
   const ws = workbook.addWorksheet(sheetName, {
     pageSetup: {
@@ -1109,6 +1144,7 @@ async function buildClassWorksheet(workbook: ExcelJS.Workbook, params: BuildShee
     sort: false,
     autoFilter: false,
     pivotTables: false,
+    spinCount: 1,
   });
 
   return ws;
@@ -1140,7 +1176,7 @@ async function buildLabWorksheet(workbook: ExcelJS.Workbook, params: BuildLabShe
     return (a.targetType === 'lab' && a.targetId === lab.id);
   });
 
-  const sheetName = lab.name.replace(/[\\/*?:[\]]/g, '').slice(0, 31) || 'Lab';
+  const sheetName = getUniqueSheetName(workbook, lab.name, 'Lab');
   const ws = workbook.addWorksheet(sheetName, {
     pageSetup: { orientation: 'landscape', paperSize: 9, fitToPage: true, fitToWidth: 1, fitToHeight: 1, margins: { left: 0.3, right: 0.3, top: 0.3, bottom: 0.3, header: 0.2, footer: 0.2 } },
   });
@@ -1276,7 +1312,7 @@ async function buildLabWorksheet(workbook: ExcelJS.Workbook, params: BuildLabShe
         const argb = COLORS.LIGHT_PINK;
         const argbLight = lightenArgb(argb);
 
-        if (isDouble) {
+        if (isDouble && colSpanEnd !== colLetter) {
           ws.mergeCells(`${colLetter}${r1}:${colSpanEnd}${r1}`);
           ws.mergeCells(`${colLetter}${r2}:${colSpanEnd}${r2}`);
           ws.mergeCells(`${colLetter}${r3}:${colSpanEnd}${r3}`);
@@ -1284,7 +1320,7 @@ async function buildLabWorksheet(workbook: ExcelJS.Workbook, params: BuildLabShe
         styleCell(`${colLetter}${r1}`, { value: subAbbr + (isDouble ? ' (PRACTICAL)' : ''), font: { size: 11, bold: true }, fill: { type: 'pattern', pattern: 'solid', fgColor: { argb } }, alignment: { vertical: 'middle', horizontal: 'center' }, border: THIN_BORDER });
         styleCell(`${colLetter}${r2}`, { value: facAbbr, font: { size: 10, bold: true }, fill: { type: 'pattern', pattern: 'solid', fgColor: { argb: argbLight } }, alignment: { vertical: 'middle', horizontal: 'center' }, border: THIN_BORDER });
         styleCell(`${colLetter}${r3}`, { value: className, font: { size: 9.5, bold: true }, fill: { type: 'pattern', pattern: 'solid', fgColor: { argb: argbLight } }, alignment: { vertical: 'middle', horizontal: 'center' }, border: THIN_BORDER });
-        if (isDouble) {
+        if (isDouble && colSpanEnd !== colLetter) {
           borderRange(`${colLetter}${r1}:${colSpanEnd}${r1}`);
           borderRange(`${colLetter}${r2}:${colSpanEnd}${r2}`);
           borderRange(`${colLetter}${r3}:${colSpanEnd}${r3}`);
@@ -1301,7 +1337,7 @@ async function buildLabWorksheet(workbook: ExcelJS.Workbook, params: BuildLabShe
   });
 
   // Subject legend
-  const usedSubjectIds = Array.from(new Set(labAssignments.map((a) => a.subjectId).filter(Boolean))) as string[];
+  const usedSubjectIds = collectUsedSubjectIds(labAssignments);
   if (usedSubjectIds.length > 0) {
     ws.getRow(currentRow).height = 12; currentRow++;
     ws.mergeCells(`A${currentRow}:J${currentRow}`);
@@ -1316,8 +1352,17 @@ async function buildLabWorksheet(workbook: ExcelJS.Workbook, params: BuildLabShe
     usedSubjectIds.forEach((sid) => {
       const s = subjects.find((sub) => sub.id === sid);
       if (!s) return;
-      const asg = labAssignments.find((a) => a.subjectId === sid);
-      const fac = facultyList.find((f) => f.id === asg?.facultyId);
+      const asg = labAssignments.find(
+        (a) =>
+          a.subjectId === sid ||
+          a.labBatches?.some((b) => b.subjectId === sid) ||
+          a.advancedLabSubjects?.some((g) => g.subjectId === sid)
+      );
+      const effFacId =
+        asg?.advancedLabSubjects?.find((g) => g.subjectId === sid)?.batches.find((b) => b.labId === lab.id)?.facultyId ||
+        asg?.labBatches?.find((b) => b.subjectId === sid && b.labId === lab.id)?.facultyId ||
+        asg?.facultyId;
+      const fac = facultyList.find((f) => f.id === effFacId);
       ws.getRow(currentRow).height = 20;
       styleCell(`A${currentRow}`, { value: s.code, font: { size: 9 }, alignment: { vertical: 'middle', horizontal: 'center' }, border: THIN_BORDER });
       styleCell(`B${currentRow}`, { value: s.name, font: { size: 9 }, alignment: { vertical: 'middle', horizontal: 'left' }, border: THIN_BORDER });
@@ -1337,7 +1382,7 @@ async function buildLabWorksheet(workbook: ExcelJS.Workbook, params: BuildLabShe
   ws.getCell(`A${currentRow + 1}`).alignment = { vertical: 'middle', horizontal: 'center' };
   ws.getCell(`A${currentRow + 1}`).border = THIN_BORDER;
 
-  await ws.protect('Slotify@MuchkundrajeThote2026', { selectLockedCells: true, selectUnlockedCells: true, formatCells: false, formatColumns: false, formatRows: false, insertColumns: false, insertRows: false, insertHyperlinks: false, deleteColumns: false, deleteRows: false, sort: false, autoFilter: false, pivotTables: false });
+  await ws.protect('Slotify@MuchkundrajeThote2026', { selectLockedCells: true, selectUnlockedCells: true, formatCells: false, formatColumns: false, formatRows: false, insertColumns: false, insertRows: false, insertHyperlinks: false, deleteColumns: false, deleteRows: false, sort: false, autoFilter: false, pivotTables: false, spinCount: 1 });
   return ws;
 }
 
@@ -1367,7 +1412,7 @@ async function buildRoomWorksheet(workbook: ExcelJS.Workbook, params: BuildRoomS
       Boolean(a.multiSubjects?.some((m) => m.roomId === room.id))
   );
 
-  const sheetName = `Room ${room.name}`.replace(/[\\/*?:[\]]/g, '').slice(0, 31);
+  const sheetName = getUniqueSheetName(workbook, `Room ${room.name}`, 'Room');
   const ws = workbook.addWorksheet(sheetName, {
     pageSetup: { orientation: 'landscape', paperSize: 9, fitToPage: true, fitToWidth: 1, fitToHeight: 1, margins: { left: 0.3, right: 0.3, top: 0.3, bottom: 0.3, header: 0.2, footer: 0.2 } },
   });
@@ -1495,7 +1540,7 @@ async function buildRoomWorksheet(workbook: ExcelJS.Workbook, params: BuildRoomS
         const argb = (effSubjId && subjectColorMap2.get(effSubjId)) || COLORS.LIGHT_BLUE;
         const argbLight = lightenArgb(argb);
 
-        if (isDouble) {
+        if (isDouble && nextColLetter !== colLetter) {
           ws.mergeCells(`${colLetter}${r1}:${nextColLetter}${r1}`);
           ws.mergeCells(`${colLetter}${r2}:${nextColLetter}${r2}`);
           ws.mergeCells(`${colLetter}${r3}:${nextColLetter}${r3}`);
@@ -1519,7 +1564,7 @@ async function buildRoomWorksheet(workbook: ExcelJS.Workbook, params: BuildRoomS
   });
 
   // Subject legend
-  const usedSubjectIds2 = Array.from(new Set(roomAssignments.map((a) => a.subjectId).filter(Boolean))) as string[];
+  const usedSubjectIds2 = collectUsedSubjectIds(roomAssignments);
   if (usedSubjectIds2.length > 0) {
     ws.getRow(currentRow2).height = 12; currentRow2++;
     ws.mergeCells(`A${currentRow2}:J${currentRow2}`);
@@ -1537,8 +1582,11 @@ async function buildRoomWorksheet(workbook: ExcelJS.Workbook, params: BuildRoomS
     usedSubjectIds2.forEach((sid) => {
       const s = subjects.find((sub) => sub.id === sid);
       if (!s) return;
-      const asg = roomAssignments.find((a) => a.subjectId === sid);
-      const fac = facultyList.find((f) => f.id === asg?.facultyId);
+      const asg = roomAssignments.find(
+        (a) => a.subjectId === sid || a.multiSubjects?.some((m) => m.subjectId === sid)
+      );
+      const effFacId = asg?.multiSubjects?.find((m) => m.subjectId === sid && m.roomId === room.id)?.facultyId || asg?.facultyId;
+      const fac = facultyList.find((f) => f.id === effFacId);
       const cls = classes.find((c) => c.id === (asg?.targetType === 'class' ? asg?.targetId : asg?.classId));
       ws.getRow(currentRow2).height = 20;
       styleCell(`A${currentRow2}`, { value: s.code, font: { size: 9 }, alignment: { vertical: 'middle', horizontal: 'center' }, border: THIN_BORDER });
@@ -1560,7 +1608,7 @@ async function buildRoomWorksheet(workbook: ExcelJS.Workbook, params: BuildRoomS
   ws.getCell(`A${currentRow2 + 1}`).alignment = { vertical: 'middle', horizontal: 'center' };
   ws.getCell(`A${currentRow2 + 1}`).border = THIN_BORDER;
 
-  await ws.protect('Slotify@MuchkundrajeThote2026', { selectLockedCells: true, selectUnlockedCells: true, formatCells: false, formatColumns: false, formatRows: false, insertColumns: false, insertRows: false, insertHyperlinks: false, deleteColumns: false, deleteRows: false, sort: false, autoFilter: false, pivotTables: false });
+  await ws.protect('Slotify@MuchkundrajeThote2026', { selectLockedCells: true, selectUnlockedCells: true, formatCells: false, formatColumns: false, formatRows: false, insertColumns: false, insertRows: false, insertHyperlinks: false, deleteColumns: false, deleteRows: false, sort: false, autoFilter: false, pivotTables: false, spinCount: 1 });
   return ws;
 }
 
@@ -1599,7 +1647,7 @@ async function buildFacultyWorksheet(workbook: ExcelJS.Workbook, params: BuildFa
     return true;
   });
 
-  const sheetName = fac.name.replace(/[\\/*?:[\]]/g, '').slice(0, 31) || 'Faculty';
+  const sheetName = getUniqueSheetName(workbook, fac.name, 'Faculty');
   const ws = workbook.addWorksheet(sheetName, {
     pageSetup: { orientation: 'landscape', paperSize: 9, fitToPage: true, fitToWidth: 1, fitToHeight: 1, margins: { left: 0.3, right: 0.3, top: 0.3, bottom: 0.3, header: 0.2, footer: 0.2 } },
   });
@@ -1742,7 +1790,7 @@ async function buildFacultyWorksheet(workbook: ExcelJS.Workbook, params: BuildFa
         const argbFill = isLab ? COLORS.LIGHT_PINK : argb;
         const argbFillLight = isLab ? lightenArgb(COLORS.LIGHT_PINK) : argbLight;
 
-        if (isDouble) {
+        if (isDouble && nextColLetter !== colLetter) {
           ws.mergeCells(`${colLetter}${r1}:${nextColLetter}${r1}`);
           ws.mergeCells(`${colLetter}${r2}:${nextColLetter}${r2}`);
           ws.mergeCells(`${colLetter}${r3}:${nextColLetter}${r3}`);
@@ -1767,7 +1815,7 @@ async function buildFacultyWorksheet(workbook: ExcelJS.Workbook, params: BuildFa
   });
 
   // Subject legend
-  const usedSubjectIds3 = Array.from(new Set(facAssignments.map((a) => a.subjectId).filter(Boolean))) as string[];
+  const usedSubjectIds3 = collectUsedSubjectIds(facAssignments);
   if (usedSubjectIds3.length > 0) {
     ws.getRow(currentRow3).height = 12; currentRow3++;
     ws.mergeCells(`A${currentRow3}:J${currentRow3}`);
@@ -1784,10 +1832,21 @@ async function buildFacultyWorksheet(workbook: ExcelJS.Workbook, params: BuildFa
     usedSubjectIds3.forEach((sid) => {
       const s = subjects.find((sub) => sub.id === sid);
       if (!s) return;
-      const asg = facAssignments.find((a) => a.subjectId === sid);
-      const isLab = asg?.duration === 2;
-      const room = rooms.find((r) => r.id === asg?.roomId);
-      const lab = labs.find((l) => l.id === asg?.labId);
+      const asg = facAssignments.find(
+        (a) =>
+          a.subjectId === sid ||
+          a.labBatches?.some((b) => b.subjectId === sid && b.facultyId === fac.id) ||
+          a.multiSubjects?.some((m) => m.subjectId === sid && m.facultyId === fac.id) ||
+          a.advancedLabSubjects?.some((g) => g.subjectId === sid && g.batches.some((b) => b.facultyId === fac.id))
+      );
+      const isLab = asg ? isLabAssignment(asg, subjects) : false;
+      const effRoomId = asg?.multiSubjects?.find((m) => m.subjectId === sid && m.facultyId === fac.id)?.roomId || asg?.roomId;
+      const effLabId =
+        asg?.advancedLabSubjects?.find((g) => g.subjectId === sid)?.batches.find((b) => b.facultyId === fac.id)?.labId ||
+        asg?.labBatches?.find((b) => b.subjectId === sid && b.facultyId === fac.id)?.labId ||
+        asg?.labId;
+      const room = rooms.find((r) => r.id === effRoomId);
+      const lab = labs.find((l) => l.id === effLabId);
       const cls = classes.find((c) => c.id === (asg?.targetType === 'class' ? asg?.targetId : asg?.classId));
       ws.getRow(currentRow3).height = 20;
       styleCell(`A${currentRow3}`, { value: s.code, font: { size: 9 }, alignment: { vertical: 'middle', horizontal: 'center' }, border: THIN_BORDER });
@@ -1809,7 +1868,7 @@ async function buildFacultyWorksheet(workbook: ExcelJS.Workbook, params: BuildFa
   ws.getCell(`A${currentRow3 + 1}`).alignment = { vertical: 'middle', horizontal: 'center' };
   ws.getCell(`A${currentRow3 + 1}`).border = THIN_BORDER;
 
-  await ws.protect('Slotify@MuchkundrajeThote2026', { selectLockedCells: true, selectUnlockedCells: true, formatCells: false, formatColumns: false, formatRows: false, insertColumns: false, insertRows: false, insertHyperlinks: false, deleteColumns: false, deleteRows: false, sort: false, autoFilter: false, pivotTables: false });
+  await ws.protect('Slotify@MuchkundrajeThote2026', { selectLockedCells: true, selectUnlockedCells: true, formatCells: false, formatColumns: false, formatRows: false, insertColumns: false, insertRows: false, insertHyperlinks: false, deleteColumns: false, deleteRows: false, sort: false, autoFilter: false, pivotTables: false, spinCount: 1 });
   return ws;
 }
 
@@ -1876,6 +1935,7 @@ async function initializeProtectedWorkbook(workbook: ExcelJS.Workbook): Promise<
     sort: false,
     autoFilter: false,
     pivotTables: false,
+    spinCount: 1,
   });
 }
 
@@ -1915,7 +1975,8 @@ export async function exportAllClassesToExcel(
   assignments: Assignment[],
   academicSession?: string,
   filename?: string,
-  version?: string
+  version?: string,
+  onProgress?: (current: number, total: number, label: string) => void
 ): Promise<boolean> {
   try {
     const workbook = new ExcelJS.Workbook();
@@ -1931,7 +1992,9 @@ export async function exportAllClassesToExcel(
       return a.section.localeCompare(b.section);
     });
 
-    for (const cls of sortedClasses) {
+    for (let i = 0; i < sortedClasses.length; i++) {
+      const cls = sortedClasses[i];
+      onProgress?.(i + 1, sortedClasses.length, cls.name);
       await buildClassWorksheet(workbook, {
         cls,
         classes,
@@ -1943,6 +2006,7 @@ export async function exportAllClassesToExcel(
         academicSession,
         version,
       });
+      await yieldToMain();
     }
 
     const safeName = filename || `ALL_SECTIONS_TIMETABLE_YCCE_${(academicSession || '2026-2027').replace(/[^a-zA-Z0-9]/g, '_')}`;
@@ -1990,14 +2054,18 @@ export async function exportAllLabsToExcel(
   assignments: Assignment[],
   academicSession?: string,
   filename?: string,
-  version?: string
+  version?: string,
+  onProgress?: (current: number, total: number, label: string) => void
 ): Promise<boolean> {
   try {
     const workbook = new ExcelJS.Workbook();
     await initializeProtectedWorkbook(workbook);
     if (!labs || labs.length === 0) throw new Error('No lab records available.');
-    for (const lab of labs) {
+    for (let i = 0; i < labs.length; i++) {
+      const lab = labs[i];
+      onProgress?.(i + 1, labs.length, lab.name);
       await buildLabWorksheet(workbook, { lab, classes, facultyList, subjects, rooms, labs, assignments, academicSession, version });
+      await yieldToMain();
     }
     const safeName = filename || `ALL_LABS_TIMETABLE_YCCE_${(academicSession || '2026-2027').replace(/[^a-zA-Z0-9]/g, '_')}`;
     const buffer = await workbook.xlsx.writeBuffer();
@@ -2042,14 +2110,18 @@ export async function exportAllRoomsToExcel(
   assignments: Assignment[],
   academicSession?: string,
   filename?: string,
-  version?: string
+  version?: string,
+  onProgress?: (current: number, total: number, label: string) => void
 ): Promise<boolean> {
   try {
     const workbook = new ExcelJS.Workbook();
     await initializeProtectedWorkbook(workbook);
     if (!rooms || rooms.length === 0) throw new Error('No room records available.');
-    for (const room of rooms) {
+    for (let i = 0; i < rooms.length; i++) {
+      const room = rooms[i];
+      onProgress?.(i + 1, rooms.length, room.name);
       await buildRoomWorksheet(workbook, { room, classes, facultyList, subjects, rooms, labs, assignments, academicSession, version });
+      await yieldToMain();
     }
     const safeName = filename || `ALL_ROOMS_TIMETABLE_YCCE_${(academicSession || '2026-2027').replace(/[^a-zA-Z0-9]/g, '_')}`;
     const buffer = await workbook.xlsx.writeBuffer();
@@ -2094,14 +2166,18 @@ export async function exportAllFacultyToExcel(
   assignments: Assignment[],
   academicSession?: string,
   filename?: string,
-  version?: string
+  version?: string,
+  onProgress?: (current: number, total: number, label: string) => void
 ): Promise<boolean> {
   try {
     const workbook = new ExcelJS.Workbook();
     await initializeProtectedWorkbook(workbook);
     if (!facultyList || facultyList.length === 0) throw new Error('No faculty records available.');
-    for (const fac of facultyList) {
+    for (let i = 0; i < facultyList.length; i++) {
+      const fac = facultyList[i];
+      onProgress?.(i + 1, facultyList.length, fac.name);
       await buildFacultyWorksheet(workbook, { fac, classes, facultyList, subjects, rooms, labs, assignments, academicSession, version });
+      await yieldToMain();
     }
     const safeName = filename || `ALL_FACULTY_TIMETABLE_YCCE_${(academicSession || '2026-2027').replace(/[^a-zA-Z0-9]/g, '_')}`;
     const buffer = await workbook.xlsx.writeBuffer();
