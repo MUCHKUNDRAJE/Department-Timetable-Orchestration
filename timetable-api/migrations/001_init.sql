@@ -99,9 +99,12 @@ CREATE TABLE assignments (
   subject_id  TEXT NOT NULL REFERENCES subjects(id) ON DELETE CASCADE,
   room_id        TEXT REFERENCES rooms(id) ON DELETE SET NULL,
   lab_id         TEXT REFERENCES labs(id) ON DELETE SET NULL,
-  lab_batches    JSONB DEFAULT '[]'::JSONB,
-  multi_subjects JSONB DEFAULT '[]'::JSONB,
-  created_at     TIMESTAMPTZ DEFAULT NOW(),
+  lab_batches           JSONB DEFAULT '[]'::JSONB,
+  multi_subjects        JSONB DEFAULT '[]'::JSONB,
+  advanced_lab_subjects JSONB DEFAULT '[]'::JSONB,
+  shared_group_id       TEXT,
+  shared_class_ids      JSONB DEFAULT '[]'::JSONB,
+  created_at            TIMESTAMPTZ DEFAULT NOW(),
   updated_at  TIMESTAMPTZ DEFAULT NOW()
 );
 

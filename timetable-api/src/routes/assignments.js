@@ -22,9 +22,12 @@ function toAssignment(row) {
     subjectId:   row.subject_id || '',
     roomId:      row.room_id,
     labId:         row.lab_id,
-    labBatches:    row.lab_batches || [],
-    multiSubjects: row.multi_subjects || [],
-    isRecess:      Boolean(row.is_recess),
+    labBatches:          row.lab_batches || [],
+    multiSubjects:       row.multi_subjects || [],
+    advancedLabSubjects: row.advanced_lab_subjects || [],
+    sharedGroupId:       row.shared_group_id || undefined,
+    sharedClassIds:      row.shared_class_ids || [],
+    isRecess:            Boolean(row.is_recess),
   };
 }
 
@@ -51,14 +54,20 @@ function assignmentIncludesFaculty(row, facId) {
   if (!facId || row.is_recess) return false;
   if (row.faculty_id === facId) return true;
   if (parseJsonArray(row.lab_batches).some((b) => b && b.facultyId === facId)) return true;
-  return parseJsonArray(row.multi_subjects).some((m) => m && m.facultyId === facId);
+  if (parseJsonArray(row.multi_subjects).some((m) => m && m.facultyId === facId)) return true;
+  return parseJsonArray(row.advanced_lab_subjects).some(
+    (g) => g && Array.isArray(g.batches) && g.batches.some((b) => b && b.facultyId === facId)
+  );
 }
 
 function assignmentIncludesLab(row, targetLabId) {
   if (!targetLabId || row.is_recess) return false;
   if (row.target_type === 'lab' && row.target_id === targetLabId) return true;
   if (row.lab_id === targetLabId) return true;
-  return parseJsonArray(row.lab_batches).some((b) => b && b.labId === targetLabId);
+  if (parseJsonArray(row.lab_batches).some((b) => b && b.labId === targetLabId)) return true;
+  return parseJsonArray(row.advanced_lab_subjects).some(
+    (g) => g && Array.isArray(g.batches) && g.batches.some((b) => b && b.labId === targetLabId)
+  );
 }
 
 function assignmentIncludesRoom(row, targetRoomId) {
@@ -83,6 +92,9 @@ const assignmentValidators = [
   body('classId').optional({ nullable: true }).trim(),
   body('labBatches').optional().isArray({ max: 4 }).withMessage('labBatches cannot exceed 4 batches'),
   body('multiSubjects').optional().isArray({ max: 4 }).withMessage('multiSubjects cannot exceed 4 subjects'),
+  body('advancedLabSubjects').optional().isArray({ max: 4 }).withMessage('advancedLabSubjects cannot exceed 4 lab subjects'),
+  body('sharedGroupId').optional({ nullable: true }).trim(),
+  body('sharedClassIds').optional().isArray().withMessage('sharedClassIds must be an array'),
 ];
 
 // ─── GET /api/assignments ────────────────────────────────────────────
@@ -100,14 +112,17 @@ router.post('/', assignmentValidators, validate, async (req, res, next) => {
   try {
     const {
       day, startSlot, duration, targetType, targetId,
-      classId, facultyId, subjectId, roomId, labId, labBatches = [], multiSubjects = [], isRecess = false,
+      classId, facultyId, subjectId, roomId, labId,
+      labBatches = [], multiSubjects = [], advancedLabSubjects = [],
+      sharedGroupId = null, sharedClassIds = [], isRecess = false,
     } = req.body;
     const id = `asg_${uuidv4().replace(/-/g, '').slice(0, 12)}`; // Always server-generated
     const result = await db.query(
       `INSERT INTO assignments
          (id, day, start_slot, duration, target_type, target_id, class_id,
-          faculty_id, subject_id, room_id, lab_id, lab_batches, multi_subjects, is_recess)
-       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14) RETURNING *`,
+          faculty_id, subject_id, room_id, lab_id, lab_batches, multi_subjects,
+          advanced_lab_subjects, shared_group_id, shared_class_ids, is_recess)
+       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17) RETURNING *`,
       [
         id, day, startSlot, duration, targetType, targetId,
         classId || null,
@@ -117,6 +132,9 @@ router.post('/', assignmentValidators, validate, async (req, res, next) => {
         isRecess ? null : (labId || null),
         JSON.stringify(labBatches),
         JSON.stringify(isRecess ? [] : multiSubjects),
+        JSON.stringify(isRecess ? [] : advancedLabSubjects),
+        isRecess ? null : (sharedGroupId || null),
+        JSON.stringify(isRecess ? [] : sharedClassIds),
         Boolean(isRecess),
       ]
     );
@@ -129,13 +147,16 @@ router.put('/:id', assignmentValidators, validate, async (req, res, next) => {
   try {
     const {
       day, startSlot, duration, targetType, targetId,
-      classId, facultyId, subjectId, roomId, labId, labBatches = [], multiSubjects = [], isRecess = false,
+      classId, facultyId, subjectId, roomId, labId,
+      labBatches = [], multiSubjects = [], advancedLabSubjects = [],
+      sharedGroupId = null, sharedClassIds = [], isRecess = false,
     } = req.body;
     const result = await db.query(
       `UPDATE assignments
        SET day=$2, start_slot=$3, duration=$4, target_type=$5, target_id=$6,
            class_id=$7, faculty_id=$8, subject_id=$9, room_id=$10, lab_id=$11,
-           lab_batches=$12, multi_subjects=$13, is_recess=$14, updated_at=NOW()
+           lab_batches=$12, multi_subjects=$13, advanced_lab_subjects=$14,
+           shared_group_id=$15, shared_class_ids=$16, is_recess=$17, updated_at=NOW()
        WHERE id=$1 RETURNING *`,
       [
         req.params.id, day, startSlot, duration, targetType, targetId,
@@ -146,6 +167,9 @@ router.put('/:id', assignmentValidators, validate, async (req, res, next) => {
         isRecess ? null : (labId || null),
         JSON.stringify(labBatches),
         JSON.stringify(isRecess ? [] : multiSubjects),
+        JSON.stringify(isRecess ? [] : advancedLabSubjects),
+        isRecess ? null : (sharedGroupId || null),
+        JSON.stringify(isRecess ? [] : sharedClassIds),
         Boolean(isRecess),
       ]
     );
@@ -193,6 +217,8 @@ router.post('/check-conflict', async (req, res, next) => {
       classId,
       labBatches = [],
       multiSubjects = [],
+      advancedLabSubjects = [],
+      sharedGroupId = null,
     } = req.body;
 
     const errors   = [];
@@ -227,25 +253,35 @@ router.post('/check-conflict', async (req, res, next) => {
       }
     }
 
-    // 3. Faculty weekly hours check (including 4-batch lab_batches and multi_subjects)
+    // 3. Faculty weekly hours check (including lab_batches, multi_subjects, advanced_lab_subjects, deduplicated per shared_group_id)
     let currentHours = 0;
     if (faculty) {
       const hoursResult = await db.query(
-        `SELECT COALESCE(SUM(duration), 0) AS total
-         FROM assignments
-         WHERE COALESCE(is_recess, false) = false
-           AND (
-             faculty_id=$1
-             OR EXISTS (
-               SELECT 1 FROM jsonb_array_elements(COALESCE(lab_batches, '[]'::jsonb)) AS b
-               WHERE b->>'facultyId' = $1
+        `SELECT COALESCE(SUM(dur), 0) AS total
+         FROM (
+           SELECT COALESCE(NULLIF(shared_group_id, ''), id) AS grp, MAX(duration) AS dur
+           FROM assignments
+           WHERE COALESCE(is_recess, false) = false
+             AND (
+               faculty_id=$1
+               OR EXISTS (
+                 SELECT 1 FROM jsonb_array_elements(COALESCE(lab_batches, '[]'::jsonb)) AS b
+                 WHERE b->>'facultyId' = $1
+               )
+               OR EXISTS (
+                 SELECT 1 FROM jsonb_array_elements(COALESCE(multi_subjects, '[]'::jsonb)) AS m
+                 WHERE m->>'facultyId' = $1
+               )
+               OR EXISTS (
+                 SELECT 1
+                 FROM jsonb_array_elements(COALESCE(advanced_lab_subjects, '[]'::jsonb)) AS g,
+                      jsonb_array_elements(COALESCE(g->'batches', '[]'::jsonb)) AS ab
+                 WHERE ab->>'facultyId' = $1
+               )
              )
-             OR EXISTS (
-               SELECT 1 FROM jsonb_array_elements(COALESCE(multi_subjects, '[]'::jsonb)) AS m
-               WHERE m->>'facultyId' = $1
-             )
-           )
-           ${excludeId ? 'AND id != $2' : ''}`,
+             ${excludeId ? 'AND id != $2' : ''}
+           GROUP BY grp
+         ) sub`,
         excludeId ? [facultyId, excludeId] : [facultyId]
       );
       currentHours = parseInt(hoursResult.rows[0].total, 10);
@@ -270,13 +306,15 @@ router.post('/check-conflict', async (req, res, next) => {
 
     const hasLabBatches = Array.isArray(labBatches) && labBatches.length > 0;
     const hasMultiSubjects = Array.isArray(multiSubjects) && multiSubjects.length > 0;
+    const hasAdvancedLabs = Array.isArray(advancedLabSubjects) && advancedLabSubjects.length > 0;
 
     for (const existing of otherResult.rows) {
+      if (sharedGroupId && existing.shared_group_id === sharedGroupId) continue;
       const doesOverlap = overlaps(startSlot, duration, existing.start_slot, existing.duration);
       if (!doesOverlap) continue;
 
-      // 4. Faculty double-booking (skipped if batch/multi-subject validates per-entry below)
-      if (!hasLabBatches && !hasMultiSubjects && facultyId && assignmentIncludesFaculty(existing, facultyId)) {
+      // 4. Faculty double-booking (skipped if batch/multi-subject/advanced-lab validates per-entry below)
+      if (!hasLabBatches && !hasMultiSubjects && !hasAdvancedLabs && facultyId && assignmentIncludesFaculty(existing, facultyId)) {
         errors.push(
           `Faculty Double-Booking: ${faculty?.name || 'Selected Faculty'} is already scheduled for ${existing.subject_code || 'a session'} at ${day} (slot ${existing.start_slot}).`
         );
@@ -298,8 +336,8 @@ router.post('/check-conflict', async (req, res, next) => {
         );
       }
 
-      // 7. Lab collision (skipped if 4-batch labBatches handles per-batch check below)
-      if (!hasLabBatches && labId && assignmentIncludesLab(existing, labId)) {
+      // 7. Lab collision (skipped if 4-batch or advanced-lab validates per-entry below)
+      if (!hasLabBatches && !hasAdvancedLabs && labId && assignmentIncludesLab(existing, labId)) {
         const labRes = await db.query('SELECT name FROM labs WHERE id=$1', [labId]);
         const labName = labRes.rows[0]?.name || labId;
         errors.push(
@@ -353,6 +391,7 @@ router.post('/check-conflict', async (req, res, next) => {
       for (const batch of labBatches) {
         if (batch.facultyId) {
           for (const existing of otherResult.rows) {
+            if (sharedGroupId && existing.shared_group_id === sharedGroupId) continue;
             if (!overlaps(startSlot, duration, existing.start_slot, existing.duration)) continue;
             if (assignmentIncludesFaculty(existing, batch.facultyId)) {
               const facRes = await db.query('SELECT name FROM faculty WHERE id=$1', [batch.facultyId]);
@@ -368,6 +407,7 @@ router.post('/check-conflict', async (req, res, next) => {
         // Check each batch lab against existing assignments
         if (batch.labId) {
           for (const existing of otherResult.rows) {
+            if (sharedGroupId && existing.shared_group_id === sharedGroupId) continue;
             if (!overlaps(startSlot, duration, existing.start_slot, existing.duration)) continue;
             if (assignmentIncludesLab(existing, batch.labId)) {
               const labRes  = await db.query('SELECT name FROM labs WHERE id=$1', [batch.labId]);
@@ -405,6 +445,7 @@ router.post('/check-conflict', async (req, res, next) => {
         const entry = multiSubjects[idx];
         if (entry.facultyId) {
           for (const existing of otherResult.rows) {
+            if (sharedGroupId && existing.shared_group_id === sharedGroupId) continue;
             if (!overlaps(startSlot, duration, existing.start_slot, existing.duration)) continue;
             if (assignmentIncludesFaculty(existing, entry.facultyId)) {
               const facRes = await db.query('SELECT name FROM faculty WHERE id=$1', [entry.facultyId]);
@@ -416,12 +457,77 @@ router.post('/check-conflict', async (req, res, next) => {
         }
         if (entry.roomId) {
           for (const existing of otherResult.rows) {
+            if (sharedGroupId && existing.shared_group_id === sharedGroupId) continue;
             if (!overlaps(startSlot, duration, existing.start_slot, existing.duration)) continue;
             if (assignmentIncludesRoom(existing, entry.roomId)) {
               const roomRes = await db.query('SELECT name FROM rooms WHERE id=$1', [entry.roomId]);
               const roomName = roomRes.rows[0]?.name || entry.roomId;
               errors.push(`Subject ${idx + 1} Room Conflict: ${roomName} is already occupied at this time.`);
               break;
+            }
+          }
+        }
+      }
+    }
+
+    // 10. Advanced Lab Mode validation (multiple simultaneous lab subjects, each with A1 & A2 paired batches)
+    if (hasAdvancedLabs) {
+      const advFacIds = [];
+      const labGroupsMap = {};
+      for (let gIdx = 0; gIdx < advancedLabSubjects.length; gIdx++) {
+        const grp = advancedLabSubjects[gIdx];
+        const batches = Array.isArray(grp.batches) ? grp.batches : [];
+        for (const b of batches) {
+          if (b.facultyId) advFacIds.push(b.facultyId);
+          if (b.labId) {
+            if (!labGroupsMap[b.labId]) labGroupsMap[b.labId] = new Set();
+            labGroupsMap[b.labId].add(gIdx);
+          }
+        }
+      }
+
+      const dupAdvFac = advFacIds.filter((id, i) => advFacIds.indexOf(id) !== i);
+      if (dupAdvFac.length > 0) {
+        const dupFacResult = await db.query(`SELECT name FROM faculty WHERE id = ANY($1::text[])`, [dupAdvFac]);
+        for (const f of dupFacResult.rows) {
+          errors.push(`Advanced Lab Conflict: Faculty ${f.name} is assigned to multiple batches simultaneously.`);
+        }
+      }
+
+      // Paired batches (A1 & A2) within the same subject group CAN share a lab; different subject groups cannot
+      const crossGroupLabs = Object.keys(labGroupsMap).filter((lid) => labGroupsMap[lid].size > 1);
+      if (crossGroupLabs.length > 0) {
+        const dupLabRes = await db.query(`SELECT name FROM labs WHERE id = ANY($1::text[])`, [crossGroupLabs]);
+        for (const l of dupLabRes.rows) {
+          errors.push(`Advanced Lab Conflict: Lab ${l.name} is assigned to multiple simultaneous lab subjects.`);
+        }
+      }
+
+      for (let gIdx = 0; gIdx < advancedLabSubjects.length; gIdx++) {
+        const grp = advancedLabSubjects[gIdx];
+        for (const b of (grp.batches || [])) {
+          if (b.facultyId) {
+            for (const existing of otherResult.rows) {
+              if (sharedGroupId && existing.shared_group_id === sharedGroupId) continue;
+              if (!overlaps(startSlot, duration, existing.start_slot, existing.duration)) continue;
+              if (assignmentIncludesFaculty(existing, b.facultyId)) {
+                const facRes = await db.query('SELECT name FROM faculty WHERE id=$1', [b.facultyId]);
+                const facName = facRes.rows[0]?.name || 'Faculty';
+                errors.push(`Lab Subject ${gIdx + 1} (${b.id}): ${facName} is double-booked at ${day} slot ${startSlot}.`);
+                break;
+              }
+            }
+          }
+          if (b.labId) {
+            for (const existing of otherResult.rows) {
+              if (sharedGroupId && existing.shared_group_id === sharedGroupId) continue;
+              if (!overlaps(startSlot, duration, existing.start_slot, existing.duration)) continue;
+              if (assignmentIncludesLab(existing, b.labId)) {
+                const labRes = await db.query('SELECT name FROM labs WHERE id=$1', [b.labId]);
+                const labName = labRes.rows[0]?.name || b.labId;
+                errors.push(`Lab Subject ${gIdx + 1} (${b.id}): ${labName} is already reserved at this time.`);
+                break;
+              }
             }
           }
         }

@@ -115,6 +115,9 @@ const server = app.listen(PORT, async () => {
     await query(`
       ALTER TABLE assignments ADD COLUMN IF NOT EXISTS is_recess BOOLEAN DEFAULT false;
       ALTER TABLE assignments ADD COLUMN IF NOT EXISTS multi_subjects JSONB DEFAULT '[]'::JSONB;
+      ALTER TABLE assignments ADD COLUMN IF NOT EXISTS advanced_lab_subjects JSONB DEFAULT '[]'::JSONB;
+      ALTER TABLE assignments ADD COLUMN IF NOT EXISTS shared_group_id TEXT;
+      ALTER TABLE assignments ADD COLUMN IF NOT EXISTS shared_class_ids JSONB DEFAULT '[]'::JSONB;
       ALTER TABLE assignments ALTER COLUMN faculty_id DROP NOT NULL;
       ALTER TABLE assignments ALTER COLUMN subject_id DROP NOT NULL;
       ALTER TABLE classes ADD COLUMN IF NOT EXISTS class_teacher_id TEXT REFERENCES faculty(id) ON DELETE SET NULL;
