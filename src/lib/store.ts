@@ -19,6 +19,9 @@ import {
   Faculty,
   Subject,
   Assignment,
+  LabBatch,
+  MultiSubjectSlotItem,
+  AdvancedLabSubjectGroup,
   Day,
   TargetType,
 } from '@/types/timetable';
@@ -34,6 +37,22 @@ import {
   ConflictCheckParams,
 } from './api';
 import { ConflictCheckResult } from '@/types/timetable';
+
+export interface CopiedSlotData {
+  sourceAssignmentId: string;
+  sourceLabel: string;
+  duration: 1 | 2;
+  subjectId?: string;
+  facultyId?: string;
+  roomId?: string;
+  labId?: string;
+  classId?: string;
+  labBatches?: LabBatch[];
+  multiSubjects?: MultiSubjectSlotItem[];
+  advancedLabSubjects?: AdvancedLabSubjectGroup[];
+  sharedClassIds?: string[];
+  isRecess?: boolean;
+}
 
 export interface TimetableStore {
   // ─── State ─────────────────────────────────────────────────────────
@@ -64,9 +83,21 @@ export interface TimetableStore {
     startSlot: number;
     duration: 1 | 2;
     assignmentId?: string;
+    prefillCopiedSlot?: boolean;
   } | null;
-  openSlotEditor: (day: Day, startSlot: number, duration?: 1 | 2, assignmentId?: string) => void;
+  openSlotEditor: (
+    day: Day,
+    startSlot: number,
+    duration?: 1 | 2,
+    assignmentId?: string,
+    prefillCopiedSlot?: boolean
+  ) => void;
   closeSlotEditor: () => void;
+
+  // ─── Copy / Paste Slot Clipboard ────────────────────────────────────
+  copiedSlot: CopiedSlotData | null;
+  copySlot: (assignment: Assignment, label?: string) => void;
+  clearCopiedSlot: () => void;
 
   // ─── Hydration ──────────────────────────────────────────────────────
   hydrateFromApi: () => Promise<void>;
@@ -149,11 +180,40 @@ export const useTimetableStore = create<TimetableStore>((set, get) => ({
 
   activeSlotEditor: null,
 
-  openSlotEditor: (day, startSlot, duration = 1, assignmentId) => {
-    set({ activeSlotEditor: { isOpen: true, day, startSlot, duration, assignmentId } });
+  openSlotEditor: (day, startSlot, duration = 1, assignmentId, prefillCopiedSlot = false) => {
+    set({ activeSlotEditor: { isOpen: true, day, startSlot, duration, assignmentId, prefillCopiedSlot } });
   },
 
   closeSlotEditor: () => set({ activeSlotEditor: null }),
+
+  copiedSlot: null,
+
+  copySlot: (assignment, label) => {
+    set({
+      copiedSlot: {
+        sourceAssignmentId: assignment.id,
+        sourceLabel: label || `${assignment.day} Slot ${assignment.startSlot + 1}`,
+        duration: assignment.duration || 1,
+        subjectId: assignment.subjectId,
+        facultyId: assignment.facultyId,
+        roomId: assignment.roomId,
+        labId: assignment.labId,
+        classId: assignment.classId,
+        labBatches: assignment.labBatches ? assignment.labBatches.map((b) => ({ ...b })) : undefined,
+        multiSubjects: assignment.multiSubjects ? assignment.multiSubjects.map((m) => ({ ...m })) : undefined,
+        advancedLabSubjects: assignment.advancedLabSubjects
+          ? assignment.advancedLabSubjects.map((g) => ({
+              subjectId: g.subjectId,
+              batches: g.batches.map((b) => ({ ...b })),
+            }))
+          : undefined,
+        sharedClassIds: assignment.sharedClassIds ? [...assignment.sharedClassIds] : undefined,
+        isRecess: assignment.isRecess,
+      },
+    });
+  },
+
+  clearCopiedSlot: () => set({ copiedSlot: null }),
 
   setFetching: (isFetching, activeOperation = null) => set({ isFetching, activeOperation }),
 

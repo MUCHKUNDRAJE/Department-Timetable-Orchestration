@@ -82,11 +82,22 @@ export interface MultiSubjectSlotItem {
   roomId?: string;
 }
 
+export interface AdvancedLabBatchItem {
+  id: 'A1' | 'A2';
+  facultyId: string;
+  labId?: string;
+}
+
+export interface AdvancedLabSubjectGroup {
+  subjectId: string;
+  batches: AdvancedLabBatchItem[];
+}
+
 export interface Assignment {
   id: string;
   day: Day;
   startSlot: number; // 0 to 7 (e.g. 0 = 9-10)
-  duration: 1 | 2; // 1 for regular lecture or recess, 2 for lab
+  duration: 1 | 2; // 1 for regular lecture or recess, 2 for 2-hr lecture or lab
   targetType: TargetType;
   targetId: string; // ID of Class, Lab, or Room being scheduled
   classId?: string; // If targetType is Lab/Room, which Class is attending
@@ -96,6 +107,9 @@ export interface Assignment {
   labId?: string; // Assigned lab (if subject is Lab and target is Class)
   labBatches?: LabBatch[]; // 4-batch division (A1, A2, A3, A4) for 2hr lab sessions
   multiSubjects?: MultiSubjectSlotItem[]; // 2, 3, or 4 parallel subjects for 1hr Multi-Subject Mode
+  advancedLabSubjects?: AdvancedLabSubjectGroup[]; // Multiple simultaneous lab subjects, each with A1 & A2 paired batches
+  sharedGroupId?: string; // Links assignments replicated across multiple classes via Share Mode / shared Advanced Lab
+  sharedClassIds?: string[]; // Participating class IDs when shared across multiple classes
   isRecess?: boolean; // True if this slot is a Recess / Break
 }
 

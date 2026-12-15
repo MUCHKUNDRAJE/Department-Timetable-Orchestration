@@ -1,6 +1,6 @@
 import { clsx, type ClassValue } from 'clsx';
 import { twMerge } from 'tailwind-merge';
-import { Subject } from '@/types/timetable';
+import { Assignment, Subject } from '@/types/timetable';
 
 export function cn(...inputs: ClassValue[]) {
   return twMerge(clsx(inputs));
@@ -103,4 +103,20 @@ export function getVenueDisplay(room?: { name: string }, lab?: { name: string })
     return lab.name;
   }
   return 'Room';
+}
+
+/**
+ * Returns true when an assignment represents a Practical/Lab block
+ * (distinguishing 2-hour Labs from 2-hour Lectures cleanly).
+ */
+export function isLabAssignment(a: Assignment, subjects: Subject[] = []): boolean {
+  if (a.isRecess) return false;
+  if (a.labBatches && a.labBatches.length > 0) return true;
+  if (a.advancedLabSubjects && a.advancedLabSubjects.length > 0) return true;
+  if (a.targetType === 'lab' || Boolean(a.labId)) return true;
+  if (a.duration === 2 && !a.roomId && !a.multiSubjects?.length) {
+    const subj = subjects.find((s) => s.id === a.subjectId);
+    if (subj?.type === 'lab') return true;
+  }
+  return false;
 }

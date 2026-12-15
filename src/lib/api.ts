@@ -139,6 +139,11 @@ export interface ConflictCheckParams {
   classId?: string;
   labBatches?: Array<{ id: 'A1' | 'A2' | 'A3' | 'A4'; facultyId: string; subjectId: string; labId?: string }>;
   multiSubjects?: Array<{ subjectId: string; facultyId?: string; roomId?: string }>;
+  advancedLabSubjects?: Array<{
+    subjectId: string;
+    batches: Array<{ id: 'A1' | 'A2'; facultyId: string; labId?: string }>;
+  }>;
+  sharedGroupId?: string;
 }
 
 export const assignmentsApi = {

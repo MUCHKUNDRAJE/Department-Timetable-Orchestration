@@ -33,7 +33,7 @@ export function TargetSelector() {
 
   const currentTargetObj = currentTargets.find((t) => t.id === selectedTargetId) || currentTargets[0];
 
-  // Calculate allocated hours for this target
+  // Calculate allocated hours for this target (deduplicating sharedGroupId for lab/room views)
   const targetAssignments = assignments.filter((a) => {
     if (selectedTargetType === 'class') {
       return (a.targetType === 'class' && a.targetId === selectedTargetId) || a.classId === selectedTargetId;
@@ -42,7 +42,8 @@ export function TargetSelector() {
       return (
         (a.targetType === 'lab' && a.targetId === selectedTargetId) ||
         a.labId === selectedTargetId ||
-        Boolean(a.labBatches?.some((b) => b.labId === selectedTargetId))
+        Boolean(a.labBatches?.some((b) => b.labId === selectedTargetId)) ||
+        Boolean(a.advancedLabSubjects?.some((g) => g.batches.some((b) => b.labId === selectedTargetId)))
       );
     }
     return (
@@ -52,7 +53,14 @@ export function TargetSelector() {
     );
   });
 
-  const allocatedHours = targetAssignments.reduce((acc, curr) => acc + curr.duration, 0);
+  const seenGroups = new Set<string>();
+  const allocatedHours = targetAssignments.reduce((acc, curr) => {
+    if (curr.sharedGroupId) {
+      if (seenGroups.has(curr.sharedGroupId)) return acc;
+      seenGroups.add(curr.sharedGroupId);
+    }
+    return acc + curr.duration;
+  }, 0);
   const totalSlotsWeek = 48; // 6 days * 8 slots
   const percentage = Math.round((allocatedHours / totalSlotsWeek) * 100);
 

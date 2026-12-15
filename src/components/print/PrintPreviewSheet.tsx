@@ -5,7 +5,7 @@ import Image from 'next/image';
 import { INSTITUTION_INFO, DAYS, TIME_SLOTS } from '@/lib/constants';
 import { CollegeClass, Lab, Room, Faculty, Subject, Assignment, PrintMode, Day } from '@/types/timetable';
 import { Building2, UserCheck, BookOpen, Clock, CalendarDays } from 'lucide-react';
-import { cn, getSubjectInitials, getFacultyInitials, getVenueDisplay } from '@/lib/utils';
+import { cn, getSubjectInitials, getFacultyInitials, getVenueDisplay, isLabAssignment } from '@/lib/utils';
 import { useTimetableStore } from '@/lib/store';
 
 interface PrintPreviewSheetProps {
@@ -64,7 +64,8 @@ export const PrintPreviewSheet = forwardRef<HTMLDivElement, PrintPreviewSheetPro
         return (
           (a.targetType === 'lab' && a.targetId === targetId) ||
           a.labId === targetId ||
-          Boolean(a.labBatches?.some((b) => b.labId === targetId))
+          Boolean(a.labBatches?.some((b) => b.labId === targetId)) ||
+          Boolean(a.advancedLabSubjects?.some((g) => g.batches.some((b) => b.labId === targetId)))
         );
       }
       if (mode === 'room') {
@@ -77,13 +78,37 @@ export const PrintPreviewSheet = forwardRef<HTMLDivElement, PrintPreviewSheetPro
       return (
         a.facultyId === targetId ||
         Boolean(a.labBatches && a.labBatches.some((b) => b.facultyId === targetId)) ||
-        Boolean(a.multiSubjects && a.multiSubjects.some((m) => m.facultyId === targetId))
+        Boolean(a.multiSubjects && a.multiSubjects.some((m) => m.facultyId === targetId)) ||
+        Boolean(a.advancedLabSubjects?.some((g) => g.batches.some((b) => b.facultyId === targetId)))
       );
     });
 
     // Helper to find assignment at day and slot
     const getAssignmentAt = (day: Day, slotId: number) => {
       return currentAssignments.find((a) => a.day === day && a.startSlot === slotId);
+    };
+
+    const getCombinedClassNames = (day: Day, slotId: number, assignment: Assignment) => {
+      const matches = currentAssignments.filter(
+        (a) =>
+          a.day === day &&
+          a.startSlot === slotId &&
+          (assignment.sharedGroupId ? a.sharedGroupId === assignment.sharedGroupId : a.id === assignment.id)
+      );
+      const classIds = Array.from(
+        new Set(
+          matches
+            .map((m) => (m.targetType === 'class' ? m.targetId : m.classId))
+            .filter(Boolean) as string[]
+        )
+      );
+      if (classIds.length === 0 && assignment.sharedClassIds?.length) {
+        classIds.push(...assignment.sharedClassIds);
+      }
+      return classIds
+        .map((cid) => classes.find((c) => c.id === cid)?.name)
+        .filter(Boolean)
+        .join(', ');
     };
 
     const isSlotCoveredByPreviousLab = (day: Day, slotId: number) => {
@@ -94,7 +119,7 @@ export const PrintPreviewSheet = forwardRef<HTMLDivElement, PrintPreviewSheetPro
       return !!prev;
     };
 
-    // Extract subjects and faculty involved in this schedule (including all 4 lab batches & Multi-Subject Mode)
+    // Extract subjects and faculty involved in this schedule (including 4-batch, Multi-Subject, and Advanced Lab)
     const usedSubjectIdSet = new Set<string>();
     currentAssignments.forEach((a) => {
       if (a.subjectId) usedSubjectIdSet.add(a.subjectId);
@@ -106,6 +131,11 @@ export const PrintPreviewSheet = forwardRef<HTMLDivElement, PrintPreviewSheetPro
       if (a.multiSubjects) {
         a.multiSubjects.forEach((m) => {
           if (m.subjectId) usedSubjectIdSet.add(m.subjectId);
+        });
+      }
+      if (a.advancedLabSubjects) {
+        a.advancedLabSubjects.forEach((g) => {
+          if (g.subjectId) usedSubjectIdSet.add(g.subjectId);
         });
       }
     });
@@ -127,13 +157,21 @@ export const PrintPreviewSheet = forwardRef<HTMLDivElement, PrintPreviewSheetPro
           if (m.facultyId) usedFacultyIdSet.add(m.facultyId);
         });
       }
+      if (a.advancedLabSubjects) {
+        a.advancedLabSubjects.forEach((g) => {
+          g.batches?.forEach((b) => {
+            if (b.facultyId) usedFacultyIdSet.add(b.facultyId);
+          });
+        });
+      }
     });
     const usedFacultyIds = Array.from(usedFacultyIdSet);
     const activeFaculty = facultyList.filter((f) => usedFacultyIds.includes(f.id));
     const displayFaculty = activeFaculty.length > 0 ? activeFaculty : facultyList.slice(0, 8);
 
-    // Faculty hours map for the current schedule (counting each assignment once per faculty)
+    // Faculty hours map for the current schedule (deduplicating sharedGroupId)
     const facultyScheduleHours = new Map<string, number>();
+    const seenFacSharedKeys = new Set<string>();
     currentAssignments.forEach((a) => {
       if (a.isRecess) return;
       const facIdsInAssignment = new Set<string>();
@@ -148,7 +186,19 @@ export const PrintPreviewSheet = forwardRef<HTMLDivElement, PrintPreviewSheetPro
           if (m.facultyId) facIdsInAssignment.add(m.facultyId);
         });
       }
+      if (a.advancedLabSubjects) {
+        a.advancedLabSubjects.forEach((g) => {
+          g.batches?.forEach((b) => {
+            if (b.facultyId) facIdsInAssignment.add(b.facultyId);
+          });
+        });
+      }
       facIdsInAssignment.forEach((fid) => {
+        if (a.sharedGroupId) {
+          const dedupKey = `${fid}::${a.sharedGroupId}`;
+          if (seenFacSharedKeys.has(dedupKey)) return;
+          seenFacSharedKeys.add(dedupKey);
+        }
         facultyScheduleHours.set(
           fid,
           (facultyScheduleHours.get(fid) || 0) + (a.duration || 1)
@@ -170,14 +220,28 @@ export const PrintPreviewSheet = forwardRef<HTMLDivElement, PrintPreviewSheetPro
         const f = facultyList.find((fac) => fac.id === msMatch?.facultyId);
         return f ? getFacultyInitials(f) : '—';
       }
+      const advAsg = currentAssignments.find((a) => a.advancedLabSubjects?.some((g) => g.subjectId === subjId));
+      if (advAsg) {
+        const advGrp = advAsg.advancedLabSubjects?.find((g) => g.subjectId === subjId);
+        const advFac = advGrp?.batches?.find((b) => b.facultyId)?.facultyId;
+        const f = facultyList.find((fac) => fac.id === advFac);
+        return f ? getFacultyInitials(f) : '—';
+      }
       const mapped = facultyList.find((f) => f.subjectIds?.includes(subjId));
       return mapped ? getFacultyInitials(mapped) : '—';
     };
 
-    // Calculate total hours, lectures, and lab counts
-    const totalWeeklyHours = currentAssignments.reduce((acc, curr) => acc + (curr.duration || 1), 0);
-    const totalLabBlocks = currentAssignments.filter((a) => a.duration === 2).length;
-    const totalLectures = currentAssignments.filter((a) => a.duration === 1).length;
+    // Deduplicated weekly totals (for shared slots across classes)
+    const seenTotalGroups = new Set<string>();
+    const uniqueAssignments = currentAssignments.filter((a) => {
+      if (!a.sharedGroupId) return true;
+      if (seenTotalGroups.has(a.sharedGroupId)) return false;
+      seenTotalGroups.add(a.sharedGroupId);
+      return true;
+    });
+    const totalWeeklyHours = uniqueAssignments.reduce((acc, curr) => acc + (curr.duration || 1), 0);
+    const totalLabBlocks = uniqueAssignments.filter((a) => isLabAssignment(a, subjects)).length;
+    const totalLectures = uniqueAssignments.filter((a) => !isLabAssignment(a, subjects) && !a.isRecess).length;
 
     return (
       <div
@@ -297,11 +361,70 @@ export const PrintPreviewSheet = forwardRef<HTMLDivElement, PrintPreviewSheetPro
                         );
                       }
 
-                      const isLab = assignment.duration === 2;
+                      const isLab = isLabAssignment(assignment, subjects);
+                      const isAdvLab = isLab && assignment.advancedLabSubjects && assignment.advancedLabSubjects.length > 0;
                       const isBatchLab = isLab && assignment.labBatches && assignment.labBatches.length > 0;
+                      const combinedClassNames = getCombinedClassNames(day, slot.id, assignment);
                       const attendingClass = classes.find(
                         (c) => c.id === (assignment.targetType === 'class' ? assignment.targetId : assignment.classId)
                       );
+
+                      if (isAdvLab && assignment.advancedLabSubjects) {
+                        const advGroups = assignment.advancedLabSubjects;
+                        const headerSubj = advGroups
+                          .map((g) => {
+                            const s = subjects.find((item) => item.id === g.subjectId);
+                            return s ? (s.abbreviation || getSubjectInitials(s)) : 'LAB';
+                          })
+                          .join(' / ');
+                        const batchText = advGroups
+                          .map((g, idx) => {
+                            const s = subjects.find((item) => item.id === g.subjectId);
+                            const sInit = s ? (s.abbreviation || getSubjectInitials(s)) : `L${idx + 1}`;
+                            const bA1 = g.batches.find((b) => b.id === 'A1');
+                            const bA2 = g.batches.find((b) => b.id === 'A2');
+                            const fA1 = bA1?.facultyId ? getFacultyInitials(facultyList.find((f) => f.id === bA1.facultyId)) : '—';
+                            const fA2 = bA2?.facultyId ? getFacultyInitials(facultyList.find((f) => f.id === bA2.facultyId)) : '—';
+                            return `${sInit}:A1[${fA1}],A2[${fA2}]`;
+                          })
+                          .join(' / ');
+                        const labText = Array.from(
+                          new Set(
+                            advGroups.flatMap((g) =>
+                              g.batches.map((b) => labs.find((l) => l.id === b.labId)?.name).filter(Boolean)
+                            )
+                          )
+                        ).join(', ') || 'Lab';
+
+                        return (
+                          <td
+                            key={`${day}-${slot.id}`}
+                            colSpan={2}
+                            title={`Advanced Lab: ${batchText} | Labs: ${labText}${combinedClassNames ? ` | Classes: ${combinedClassNames}` : ''}`}
+                            className="p-1 border-r border-slate-300 last:border-r-0 align-middle bg-rose-50/85 border-rose-200 text-slate-900"
+                          >
+                            <div className="flex flex-col items-center justify-center gap-0.5 font-mono py-0.5 text-center">
+                              <div className="flex items-center justify-center gap-1 text-[10px] font-black text-slate-900 leading-none">
+                                <span className="text-rose-950 font-black">LAB - {headerSubj}</span>
+                                <span className="text-[7px] uppercase px-1 py-0.2 rounded bg-rose-200 text-rose-950 font-extrabold border border-rose-300/80">
+                                  Adv
+                                </span>
+                              </div>
+                              <div className="text-[8px] font-bold text-indigo-950 leading-tight py-0.5">
+                                {batchText}
+                              </div>
+                              <div className="text-[8px] text-slate-700 font-semibold leading-tight px-1">
+                                {labText}
+                              </div>
+                              {mode !== 'ug' && (combinedClassNames || attendingClass?.name) && (
+                                <div className="text-[8.5px] text-slate-900 font-bold bg-amber-100 px-1 py-0.2 rounded border border-amber-300 leading-none mt-0.5">
+                                  {combinedClassNames || attendingClass?.name}
+                                </div>
+                              )}
+                            </div>
+                          </td>
+                        );
+                      }
 
                       if (isBatchLab && assignment.labBatches) {
                         const bA1 = assignment.labBatches.find((b) => b.id === 'A1');
@@ -426,9 +549,9 @@ export const PrintPreviewSheet = forwardRef<HTMLDivElement, PrintPreviewSheetPro
                                   {combinedRooms}
                                 </span>
                               )}
-                              {mode !== 'ug' && attendingClass?.name && (
+                              {mode !== 'ug' && (combinedClassNames || attendingClass?.name) && (
                                 <div className="text-[8px] text-slate-900 font-bold bg-amber-100 px-1 py-0.2 rounded border border-amber-300 leading-none">
-                                  {attendingClass.name}
+                                  {combinedClassNames || attendingClass?.name}
                                 </div>
                               )}
                             </div>
@@ -445,13 +568,16 @@ export const PrintPreviewSheet = forwardRef<HTMLDivElement, PrintPreviewSheetPro
                       const facultyInitials = assignment.facultyId && fac ? getFacultyInitials(fac) : '';
                       const venueDisplay = isLab
                         ? (lab?.name || 'Lab')
+                        : !assignment.facultyId && !room && !lab
+                        ? ''
                         : (room?.name || lab?.name || 'Room');
+                      const isTwoHrCell = assignment.duration === 2;
 
                       return (
                         <td
                           key={`${day}-${slot.id}`}
-                          colSpan={isLab ? 2 : 1}
-                          title={`${subj?.name} (${subj?.code}) | Faculty: ${fac?.name || 'No Faculty'} | Venue: ${venueDisplay}${attendingClass ? ` | Class: ${attendingClass.name}` : ''}`}
+                          colSpan={isTwoHrCell ? 2 : 1}
+                          title={`${subj?.name} (${subj?.code}) | Faculty: ${fac?.name || 'No Faculty'} | Venue: ${venueDisplay}${combinedClassNames ? ` | Class: ${combinedClassNames}` : ''}`}
                           className={cn(
                             'p-1 border-r border-slate-300 last:border-r-0 align-middle',
                             isLab
@@ -460,18 +586,24 @@ export const PrintPreviewSheet = forwardRef<HTMLDivElement, PrintPreviewSheetPro
                           )}
                         >
                           <div className="flex flex-col items-center justify-center gap-1 font-mono py-1">
-                            {/* Subject Initials + 2h tag if Lab */}
+                            {/* Subject Initials + 2h tag */}
                             <div className="flex items-center justify-center gap-1 text-[11px] font-black text-slate-900 leading-none">
-                              <span>{subjectInitials}</span>   
-                              
+                              <span>{subjectInitials}</span>
                               {mode === 'ug' && subj?.code && (
                                 <span className="text-[8px] text-slate-500 font-medium leading-none">
                                   {subj.code}
                                 </span>
                               )}
-                              {isLab && (
-                                <span className="text-[7.5px] uppercase px-1 py-0.5 rounded bg-rose-200 text-rose-950 font-extrabold border border-rose-300/80 leading-none">
-                                  2h Lab
+                              {isTwoHrCell && (
+                                <span
+                                  className={cn(
+                                    'text-[7.5px] uppercase px-1 py-0.5 rounded font-extrabold border leading-none',
+                                    isLab
+                                      ? 'bg-rose-200 text-rose-950 border-rose-300/80'
+                                      : 'bg-indigo-200 text-indigo-950 border-indigo-300/80'
+                                  )}
+                                >
+                                  {isLab ? '2h Lab' : '2h Lec'}
                                 </span>
                               )}
                             </div>
@@ -483,13 +615,15 @@ export const PrintPreviewSheet = forwardRef<HTMLDivElement, PrintPreviewSheetPro
                                   {facultyInitials}
                                 </span>
                               )}
-                              <span className="text-slate-800 font-bold leading-tight break-words text-center text-[9px]">{venueDisplay}</span>
+                              {venueDisplay && (
+                                <span className="text-slate-800 font-bold leading-tight break-words text-center text-[9px]">{venueDisplay}</span>
+                              )}
                             </div>
 
-                            {/* Attending class if not UG mode */}
-                            {mode !== 'ug' && attendingClass?.name && (
+                            {/* Attending class(es) if not UG mode */}
+                            {mode !== 'ug' && (combinedClassNames || attendingClass?.name) && (
                               <div className="text-[8.5px] text-slate-900 font-bold bg-amber-100 px-1 py-0.5 rounded border border-amber-300 leading-none shadow-2xs">
-                                {attendingClass.name}
+                                {combinedClassNames || attendingClass?.name}
                               </div>
                             )}
                           </div>

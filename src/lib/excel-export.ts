@@ -2,7 +2,7 @@ import ExcelJS from 'exceljs';
 import { saveAs } from 'file-saver';
 import { INSTITUTION_INFO, DAYS, TIME_SLOTS } from '@/lib/constants';
 import { CollegeClass, Faculty, Subject, Room, Lab, Assignment, Day } from '@/types/timetable';
-import { getSubjectInitials, getFacultyInitials } from '@/lib/utils';
+import { getSubjectInitials, getFacultyInitials, isLabAssignment } from '@/lib/utils';
 
 // Color Palette Constants for ExcelJS (ARGB format: AARRGGBB)
 const COLORS = {
@@ -124,6 +124,13 @@ async function buildClassWorksheet(workbook: ExcelJS.Workbook, params: BuildShee
       a.multiSubjects.forEach((m) => {
         if (m.subjectId && !usedSubjectIdsOrdered.includes(m.subjectId)) {
           usedSubjectIdsOrdered.push(m.subjectId);
+        }
+      });
+    }
+    if (a.advancedLabSubjects) {
+      a.advancedLabSubjects.forEach((g) => {
+        if (g.subjectId && !usedSubjectIdsOrdered.includes(g.subjectId)) {
+          usedSubjectIdsOrdered.push(g.subjectId);
         }
       });
     }
@@ -414,16 +421,90 @@ async function buildClassWorksheet(workbook: ExcelJS.Workbook, params: BuildShee
         return;
       }
 
-      // 2. Practical Lab (2 Hours spanning 2 period columns)
+      // 2. 2-Hour Sessions (Practical Lab OR 2-Hour Lecture spanning 2 period columns)
       if (assignment && assignment.duration === 2) {
         const nextColLetter = slotCols[slotIdx + 1] || colLetter;
+        const isLabSlot = isLabAssignment(assignment, subjects);
 
+        if (!isLabSlot) {
+          // 2-Hour Lecture (merged across 2 columns, lecture palette color)
+          const subj = subjects.find((s) => s.id === assignment.subjectId);
+          const fac = facultyList.find((f) => f.id === assignment.facultyId);
+          const room = rooms.find((r) => r.id === assignment.roomId);
+
+          const subAbbr = `${subj?.abbreviation || getSubjectInitials(subj)} (2 Hr)`;
+          const facAbbr = assignment.facultyId && fac ? getFacultyInitials(fac) : '';
+          const roomName = room ? `[${room.name}]` : '[EL-102]';
+
+          const subjectArgb = (assignment.subjectId && subjectColorMap.get(assignment.subjectId)) || COLORS.LIGHT_BLUE;
+          const subjectArgbLight = lightenArgb(subjectArgb);
+
+          ws.mergeCells(`${colLetter}${r1}:${nextColLetter}${r1}`);
+          styleCell(`${colLetter}${r1}`, {
+            value: subAbbr,
+            font: { size: 11, bold: true },
+            fill: { type: 'pattern', pattern: 'solid', fgColor: { argb: subjectArgb } },
+            alignment: { vertical: 'middle', horizontal: 'center' },
+            border: THIN_BORDER,
+          });
+          borderRange(`${colLetter}${r1}:${nextColLetter}${r1}`);
+
+          ws.mergeCells(`${colLetter}${r2}:${nextColLetter}${r2}`);
+          styleCell(`${colLetter}${r2}`, {
+            value: facAbbr,
+            font: { size: 10, bold: true },
+            fill: { type: 'pattern', pattern: 'solid', fgColor: { argb: subjectArgbLight } },
+            alignment: { vertical: 'middle', horizontal: 'center' },
+            border: THIN_BORDER,
+          });
+          borderRange(`${colLetter}${r2}:${nextColLetter}${r2}`);
+
+          ws.mergeCells(`${colLetter}${r3}:${nextColLetter}${r3}`);
+          styleCell(`${colLetter}${r3}`, {
+            value: roomName,
+            font: { size: 9.5, bold: true },
+            fill: { type: 'pattern', pattern: 'solid', fgColor: { argb: subjectArgbLight } },
+            alignment: { vertical: 'middle', horizontal: 'center' },
+            border: THIN_BORDER,
+          });
+          borderRange(`${colLetter}${r3}:${nextColLetter}${r3}`);
+          return;
+        }
+
+        const isAdvLab = assignment.advancedLabSubjects && assignment.advancedLabSubjects.length > 0;
         const isBatchLab = assignment.labBatches && assignment.labBatches.length > 0;
         let subjectText = '';
         let facultyText = '';
         let roomText = '';
 
-        if (isBatchLab && assignment.labBatches) {
+        if (isAdvLab && assignment.advancedLabSubjects) {
+          const advSubjAbbrs = assignment.advancedLabSubjects.map((g) => {
+            const s = subjects.find((item) => item.id === g.subjectId);
+            return s ? (s.abbreviation || getSubjectInitials(s)) : 'LAB';
+          });
+          subjectText = `[${advSubjAbbrs.join('/')}] ADV LAB`;
+
+          facultyText = assignment.advancedLabSubjects
+            .map((g, gIdx) => {
+              const s = subjects.find((item) => item.id === g.subjectId);
+              const sInit = s ? (s.abbreviation || getSubjectInitials(s)) : `L${gIdx + 1}`;
+              const bA1 = g.batches.find((b) => b.id === 'A1');
+              const bA2 = g.batches.find((b) => b.id === 'A2');
+              const fA1 = bA1?.facultyId ? getFacultyInitials(facultyList.find((f) => f.id === bA1.facultyId)) : '—';
+              const fA2 = bA2?.facultyId ? getFacultyInitials(facultyList.find((f) => f.id === bA2.facultyId)) : '—';
+              return `${sInit}:[A1-${fA1},A2-${fA2}]`;
+            })
+            .join(' / ');
+
+          const advLabs = Array.from(
+            new Set(
+              assignment.advancedLabSubjects.flatMap((g) =>
+                g.batches.map((b) => labs.find((l) => l.id === b.labId)?.name).filter(Boolean)
+              )
+            )
+          );
+          roomText = advLabs.length > 0 ? `[${advLabs.join('/')}]` : '[LAB]';
+        } else if (isBatchLab && assignment.labBatches) {
           const bA1 = assignment.labBatches.find((b) => b.id === 'A1');
           const bA2 = assignment.labBatches.find((b) => b.id === 'A2');
           const bA3 = assignment.labBatches.find((b) => b.id === 'A3');
@@ -564,7 +645,7 @@ async function buildClassWorksheet(workbook: ExcelJS.Workbook, params: BuildShee
 
         const subAbbr = subj?.abbreviation || getSubjectInitials(subj);
         const facAbbr = assignment.facultyId && fac ? getFacultyInitials(fac) : '';
-        const roomName = room ? `[${room.name}]` : '[EL-102]';
+        const roomName = room ? `[${room.name}]` : (!assignment.facultyId ? '' : '[EL-102]');
 
         // Per-subject palette color; fallback to light blue if not mapped
         const subjectArgb = (assignment.subjectId && subjectColorMap.get(assignment.subjectId)) || COLORS.LIGHT_BLUE;
@@ -677,6 +758,13 @@ async function buildClassWorksheet(workbook: ExcelJS.Workbook, params: BuildShee
       a.multiSubjects.forEach((m) => {
         if (m.subjectId && !usedSubjectIds.includes(m.subjectId)) {
           usedSubjectIds.push(m.subjectId);
+        }
+      });
+    }
+    if (a.advancedLabSubjects) {
+      a.advancedLabSubjects.forEach((g) => {
+        if (g.subjectId && !usedSubjectIds.includes(g.subjectId)) {
+          usedSubjectIds.push(g.subjectId);
         }
       });
     }
@@ -1047,7 +1135,8 @@ async function buildLabWorksheet(workbook: ExcelJS.Workbook, params: BuildLabShe
 
   const labAssignments = assignments.filter((a) => {
     if (a.labId === lab.id) return true;
-    if (a.labBatches) return a.labBatches.some((b) => b.labId === lab.id);
+    if (a.labBatches && a.labBatches.some((b) => b.labId === lab.id)) return true;
+    if (a.advancedLabSubjects && a.advancedLabSubjects.some((g) => g.batches.some((b) => b.labId === lab.id))) return true;
     return (a.targetType === 'lab' && a.targetId === lab.id);
   });
 
@@ -1160,13 +1249,29 @@ async function buildLabWorksheet(workbook: ExcelJS.Workbook, params: BuildLabShe
         const isDouble = assignment.duration === 2;
         const colSpanEnd = isDouble ? nextColLetter : colLetter;
 
-        const subj = subjects.find((s) => s.id === assignment.subjectId);
-        const fac = facultyList.find((f) => f.id === assignment.facultyId);
-        const attendingClass = classes.find((c) => c.id === (assignment.targetType === 'class' ? assignment.targetId : assignment.classId));
+        const sameSlotMatches = labAssignments.filter(
+          (a) => a.day === dayKey && a.startSlot === slot.id && (assignment.sharedGroupId ? a.sharedGroupId === assignment.sharedGroupId : a.id === assignment.id)
+        );
+        const classNamesList = Array.from(
+          new Set(
+            sameSlotMatches
+              .map((m) => classes.find((c) => c.id === (m.targetType === 'class' ? m.targetId : m.classId))?.name)
+              .filter(Boolean)
+          )
+        );
+        const matchedAdvGrp = assignment.advancedLabSubjects?.find((g) => g.batches.some((b) => b.labId === lab.id));
+        const matchedAdvBatch = matchedAdvGrp?.batches.find((b) => b.labId === lab.id);
+        const matchedStdBatch = assignment.labBatches?.find((b) => b.labId === lab.id);
+
+        const effSubjId = matchedAdvGrp?.subjectId || matchedStdBatch?.subjectId || assignment.subjectId;
+        const effFacId = matchedAdvBatch?.facultyId || matchedStdBatch?.facultyId || assignment.facultyId;
+
+        const subj = subjects.find((s) => s.id === effSubjId);
+        const fac = facultyList.find((f) => f.id === effFacId);
 
         const subAbbr = subj?.abbreviation || getSubjectInitials(subj) || 'LAB';
-        const facAbbr = assignment.facultyId && fac ? getFacultyInitials(fac) : '—';
-        const className = attendingClass?.name || '—';
+        const facAbbr = effFacId && fac ? getFacultyInitials(fac) : '—';
+        const className = classNamesList.join(', ') || '—';
 
         const argb = COLORS.LIGHT_PINK;
         const argbLight = lightenArgb(argb);
@@ -1364,16 +1469,40 @@ async function buildRoomWorksheet(workbook: ExcelJS.Workbook, params: BuildRoomS
       }
 
       if (assignment) {
-        const subj = subjects.find((s) => s.id === assignment.subjectId);
-        const fac = facultyList.find((f) => f.id === assignment.facultyId);
-        const attendingClass = classes.find((c) => c.id === (assignment.targetType === 'class' ? assignment.targetId : assignment.classId));
+        const isDouble = assignment.duration === 2;
+        const nextColLetter = slotCols2[slotIdx + 1] || colLetter;
+        const matchedMulti = assignment.multiSubjects?.find((m) => m.roomId === room.id);
+        const effSubjId = matchedMulti?.subjectId || assignment.subjectId;
+        const effFacId = matchedMulti?.facultyId || assignment.facultyId;
 
-        const subAbbr = subj?.abbreviation || getSubjectInitials(subj) || '—';
-        const facAbbr = assignment.facultyId && fac ? getFacultyInitials(fac) : '—';
-        const className = attendingClass?.name || '—';
+        const subj = subjects.find((s) => s.id === effSubjId);
+        const fac = facultyList.find((f) => f.id === effFacId);
+        const sameSlotMatches = roomAssignments.filter(
+          (a) => a.day === dayKey && a.startSlot === slot.id && (assignment.sharedGroupId ? a.sharedGroupId === assignment.sharedGroupId : a.id === assignment.id)
+        );
+        const classNamesList = Array.from(
+          new Set(
+            sameSlotMatches
+              .map((m) => classes.find((c) => c.id === (m.targetType === 'class' ? m.targetId : m.classId))?.name)
+              .filter(Boolean)
+          )
+        );
 
-        const argb = (assignment.subjectId && subjectColorMap2.get(assignment.subjectId)) || COLORS.LIGHT_BLUE;
+        const subAbbr = (subj?.abbreviation || getSubjectInitials(subj) || '—') + (isDouble ? ' (2 Hr)' : '');
+        const facAbbr = effFacId && fac ? getFacultyInitials(fac) : '—';
+        const className = classNamesList.join(', ') || '—';
+
+        const argb = (effSubjId && subjectColorMap2.get(effSubjId)) || COLORS.LIGHT_BLUE;
         const argbLight = lightenArgb(argb);
+
+        if (isDouble) {
+          ws.mergeCells(`${colLetter}${r1}:${nextColLetter}${r1}`);
+          ws.mergeCells(`${colLetter}${r2}:${nextColLetter}${r2}`);
+          ws.mergeCells(`${colLetter}${r3}:${nextColLetter}${r3}`);
+          borderRange(`${colLetter}${r1}:${nextColLetter}${r1}`);
+          borderRange(`${colLetter}${r2}:${nextColLetter}${r2}`);
+          borderRange(`${colLetter}${r3}:${nextColLetter}${r3}`);
+        }
 
         styleCell(`${colLetter}${r1}`, { value: subAbbr, font: { size: 11, bold: true }, fill: { type: 'pattern', pattern: 'solid', fgColor: { argb } }, alignment: { vertical: 'middle', horizontal: 'center' }, border: THIN_BORDER });
         styleCell(`${colLetter}${r2}`, { value: facAbbr, font: { size: 10, bold: true }, fill: { type: 'pattern', pattern: 'solid', fgColor: { argb: argbLight } }, alignment: { vertical: 'middle', horizontal: 'center' }, border: THIN_BORDER });
@@ -1458,8 +1587,17 @@ async function buildFacultyWorksheet(workbook: ExcelJS.Workbook, params: BuildFa
     (a) =>
       a.facultyId === fac.id ||
       Boolean(a.labBatches && a.labBatches.some((b) => b.facultyId === fac.id)) ||
-      Boolean(a.multiSubjects && a.multiSubjects.some((m) => m.facultyId === fac.id))
+      Boolean(a.multiSubjects && a.multiSubjects.some((m) => m.facultyId === fac.id)) ||
+      Boolean(a.advancedLabSubjects && a.advancedLabSubjects.some((g) => g.batches.some((b) => b.facultyId === fac.id)))
   );
+
+  const seenFacGroups = new Set<string>();
+  const uniqueFacAssignments = facAssignments.filter((a) => {
+    if (!a.sharedGroupId) return true;
+    if (seenFacGroups.has(a.sharedGroupId)) return false;
+    seenFacGroups.add(a.sharedGroupId);
+    return true;
+  });
 
   const sheetName = fac.name.replace(/[\\/*?:[\]]/g, '').slice(0, 31) || 'Faculty';
   const ws = workbook.addWorksheet(sheetName, {
@@ -1506,7 +1644,7 @@ async function buildFacultyWorksheet(workbook: ExcelJS.Workbook, params: BuildFa
   ws.mergeCells('A2:D2');
   styleCell('A2', { value: `Faculty: ${fac.name}  |  ${fac.designation}  |  Dept: ${fac.department || 'CT'}`, font: { size: 10, bold: true }, alignment: { vertical: 'middle', horizontal: 'left' }, border: THIN_BORDER });
   ws.mergeCells('E2:I2');
-  styleCell('E2', { value: `Weekly Load: ${facAssignments.reduce((acc, a) => acc + (a.duration || 1), 0)} hrs  |  Lectures: ${facAssignments.filter((a) => a.duration === 1).length}  |  Lab Blocks: ${facAssignments.filter((a) => a.duration === 2).length}`, font: { size: 10, bold: true }, alignment: { vertical: 'middle', horizontal: 'center' }, border: THIN_BORDER });
+  styleCell('E2', { value: `Weekly Load: ${uniqueFacAssignments.reduce((acc, a) => acc + (a.duration || 1), 0)} hrs  |  Lectures: ${uniqueFacAssignments.filter((a) => !isLabAssignment(a, subjects) && !a.isRecess).length}  |  Lab Blocks: ${uniqueFacAssignments.filter((a) => isLabAssignment(a, subjects)).length}`, font: { size: 10, bold: true }, alignment: { vertical: 'middle', horizontal: 'center' }, border: THIN_BORDER });
   styleCell('J2', { value: version, font: { size: 10, bold: true }, alignment: { vertical: 'middle', horizontal: 'center' }, border: THIN_BORDER });
 
   // Row 3 time header
@@ -1563,28 +1701,48 @@ async function buildFacultyWorksheet(workbook: ExcelJS.Workbook, params: BuildFa
       }
 
       if (assignment) {
-        const isLab = assignment.duration === 2;
+        const isLab = isLabAssignment(assignment, subjects);
+        const isDouble = assignment.duration === 2;
         const nextColLetter = slotCols3[slotIdx + 1] || colLetter;
         const matchedBatch = assignment.labBatches?.find((b) => b.facultyId === fac.id);
         const matchedMulti = assignment.multiSubjects?.find((m) => m.facultyId === fac.id);
-        const effectiveSubjId = matchedBatch?.subjectId || matchedMulti?.subjectId || assignment.subjectId;
+        const matchedAdvGrp = assignment.advancedLabSubjects?.find((g) => g.batches.some((b) => b.facultyId === fac.id));
+        const matchedAdvBatch = matchedAdvGrp?.batches.find((b) => b.facultyId === fac.id);
+
+        const effectiveSubjId =
+          matchedBatch?.subjectId ||
+          matchedAdvGrp?.subjectId ||
+          matchedMulti?.subjectId ||
+          assignment.subjectId;
         const effectiveRoomId = matchedMulti?.roomId || assignment.roomId;
-        const effectiveLabId = matchedBatch?.labId || assignment.labId;
+        const effectiveLabId =
+          matchedBatch?.labId ||
+          matchedAdvBatch?.labId ||
+          assignment.labId;
         const subj = subjects.find((s) => s.id === effectiveSubjId);
         const room = rooms.find((r) => r.id === effectiveRoomId);
         const lab = labs.find((l) => l.id === effectiveLabId);
-        const attendingClass = classes.find((c) => c.id === (assignment.targetType === 'class' ? assignment.targetId : assignment.classId));
+        const sameSlotMatches = facAssignments.filter(
+          (a) => a.day === dayKey && a.startSlot === slot.id && (assignment.sharedGroupId ? a.sharedGroupId === assignment.sharedGroupId : a.id === assignment.id)
+        );
+        const classNamesList = Array.from(
+          new Set(
+            sameSlotMatches
+              .map((m) => classes.find((c) => c.id === (m.targetType === 'class' ? m.targetId : m.classId))?.name)
+              .filter(Boolean)
+          )
+        );
 
         const subAbbr = subj?.abbreviation || getSubjectInitials(subj) || '—';
         const venueName = isLab ? (lab?.name || 'Lab') : (room?.name || '—');
-        const className = attendingClass?.name || '—';
+        const className = classNamesList.join(', ') || '—';
 
-        const argb = (assignment.subjectId && subjectColorMap3.get(assignment.subjectId)) || COLORS.LIGHT_BLUE;
+        const argb = (effectiveSubjId && subjectColorMap3.get(effectiveSubjId)) || COLORS.LIGHT_BLUE;
         const argbLight = lightenArgb(argb);
         const argbFill = isLab ? COLORS.LIGHT_PINK : argb;
         const argbFillLight = isLab ? lightenArgb(COLORS.LIGHT_PINK) : argbLight;
 
-        if (isLab) {
+        if (isDouble) {
           ws.mergeCells(`${colLetter}${r1}:${nextColLetter}${r1}`);
           ws.mergeCells(`${colLetter}${r2}:${nextColLetter}${r2}`);
           ws.mergeCells(`${colLetter}${r3}:${nextColLetter}${r3}`);
@@ -1593,7 +1751,8 @@ async function buildFacultyWorksheet(workbook: ExcelJS.Workbook, params: BuildFa
           borderRange(`${colLetter}${r3}:${nextColLetter}${r3}`);
         }
 
-        styleCell(`${colLetter}${r1}`, { value: subAbbr + (isLab ? ' (PRACTICAL)' : ''), font: { size: 11, bold: true }, fill: { type: 'pattern', pattern: 'solid', fgColor: { argb: argbFill } }, alignment: { vertical: 'middle', horizontal: 'center' }, border: THIN_BORDER });
+        const labelSuffix = isLab ? ' (PRACTICAL)' : isDouble ? ' (2 Hr)' : '';
+        styleCell(`${colLetter}${r1}`, { value: subAbbr + labelSuffix, font: { size: 11, bold: true }, fill: { type: 'pattern', pattern: 'solid', fgColor: { argb: argbFill } }, alignment: { vertical: 'middle', horizontal: 'center' }, border: THIN_BORDER });
         styleCell(`${colLetter}${r2}`, { value: venueName, font: { size: 10, bold: true }, fill: { type: 'pattern', pattern: 'solid', fgColor: { argb: argbFillLight } }, alignment: { vertical: 'middle', horizontal: 'center' }, border: THIN_BORDER });
         styleCell(`${colLetter}${r3}`, { value: className, font: { size: 9.5, bold: true }, fill: { type: 'pattern', pattern: 'solid', fgColor: { argb: argbFillLight } }, alignment: { vertical: 'middle', horizontal: 'center' }, border: THIN_BORDER });
         return;

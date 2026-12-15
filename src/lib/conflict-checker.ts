@@ -1,4 +1,16 @@
-import { Assignment, CollegeClass, Day, Faculty, Lab, LabBatch, Room, Subject, ConflictCheckResult } from '@/types/timetable';
+import {
+  AdvancedLabSubjectGroup,
+  Assignment,
+  CollegeClass,
+  Day,
+  Faculty,
+  Lab,
+  LabBatch,
+  MultiSubjectSlotItem,
+  Room,
+  Subject,
+  ConflictCheckResult,
+} from '@/types/timetable';
 import { TIME_SLOTS } from './constants';
 
 export interface CheckConflictParams {
@@ -21,12 +33,15 @@ export interface CheckConflictParams {
     labId?: string;
     classId?: string;
     labBatches?: LabBatch[];
+    multiSubjects?: MultiSubjectSlotItem[];
+    advancedLabSubjects?: AdvancedLabSubjectGroup[];
+    sharedGroupId?: string;
   };
 }
 
 /**
  * Returns true if the given assignment involves the specified faculty member
- * either as primary facultyId or inside any 4-batch labBatches entry.
+ * either as primary facultyId or inside any 4-batch labBatches, multiSubjects, or advancedLabSubjects entry.
  */
 export function assignmentIncludesFaculty(a: Assignment, facultyId: string): boolean {
   if (!facultyId || a.isRecess) return false;
@@ -34,8 +49,13 @@ export function assignmentIncludesFaculty(a: Assignment, facultyId: string): boo
   if (a.labBatches && a.labBatches.length > 0 && a.labBatches.some((b) => b.facultyId === facultyId)) {
     return true;
   }
-  if (a.multiSubjects && a.multiSubjects.length > 0) {
-    return a.multiSubjects.some((m) => m.facultyId === facultyId);
+  if (a.multiSubjects && a.multiSubjects.length > 0 && a.multiSubjects.some((m) => m.facultyId === facultyId)) {
+    return true;
+  }
+  if (a.advancedLabSubjects && a.advancedLabSubjects.length > 0) {
+    return a.advancedLabSubjects.some(
+      (g) => Array.isArray(g.batches) && g.batches.some((b) => b.facultyId === facultyId)
+    );
   }
   return false;
 }
@@ -56,28 +76,45 @@ export function assignmentIncludesRoom(a: Assignment, roomId: string): boolean {
 
 /**
  * Returns true if the given assignment uses the specified lab facility
- * either as target, primary labId, or inside any 4-batch labBatches entry.
+ * either as target, primary labId, inside 4-batch labBatches, or inside advancedLabSubjects.
  */
 export function assignmentIncludesLab(a: Assignment, labId: string): boolean {
   if (!labId || a.isRecess) return false;
   if (a.targetType === 'lab' && a.targetId === labId) return true;
   if (a.labId === labId) return true;
-  if (a.labBatches && a.labBatches.length > 0) {
-    return a.labBatches.some((b) => b.labId === labId);
+  if (a.labBatches && a.labBatches.length > 0 && a.labBatches.some((b) => b.labId === labId)) {
+    return true;
+  }
+  if (a.advancedLabSubjects && a.advancedLabSubjects.length > 0) {
+    return a.advancedLabSubjects.some(
+      (g) => Array.isArray(g.batches) && g.batches.some((b) => b.labId === labId)
+    );
   }
   return false;
 }
 
 /**
  * Calculates total weekly hours currently allocated to a faculty member.
+ * Deduplicates assignments sharing the same sharedGroupId so shared multi-class sessions count once.
  */
 export function calculateFacultyAllocatedHours(
   facultyId: string,
   assignments: Assignment[],
-  excludeAssignmentId?: string
+  excludeAssignmentId?: string,
+  excludeSharedGroupId?: string
 ): number {
+  const seenSharedGroups = new Set<string>();
   return assignments
-    .filter((a) => a.id !== excludeAssignmentId && assignmentIncludesFaculty(a, facultyId))
+    .filter((a) => {
+      if (a.id === excludeAssignmentId) return false;
+      if (excludeSharedGroupId && a.sharedGroupId === excludeSharedGroupId) return false;
+      if (!assignmentIncludesFaculty(a, facultyId)) return false;
+      if (a.sharedGroupId) {
+        if (seenSharedGroups.has(a.sharedGroupId)) return false;
+        seenSharedGroups.add(a.sharedGroupId);
+      }
+      return true;
+    })
     .reduce((sum, a) => sum + (a.duration || 1), 0);
 }
 
@@ -118,9 +155,9 @@ export function checkAssignmentConflict(params: CheckConflictParams): ConflictCh
   const subject = subjectList.find((s) => s.id === item.subjectId);
   const slotInfo = TIME_SLOTS[item.startSlot];
 
-  // 1. Boundary Check: A 2-hour lab cannot start at the final slot (slot 7: 4-5 PM)
+  // 1. Boundary Check: A 2-hour session cannot start at the final slot (slot 7: 4-5 PM)
   if (item.duration === 2 && item.startSlot >= 7) {
-    errors.push('A 2-hour Lab cannot be scheduled in the last slot (4:00 PM - 5:00 PM) as it extends beyond institutional working hours.');
+    errors.push('A 2-hour session cannot be scheduled in the last slot (4:00 PM - 5:00 PM) as it extends beyond institutional working hours.');
   }
 
   // 2. Faculty Teaching Capability Check: Can this faculty teach this subject?
@@ -130,7 +167,7 @@ export function checkAssignmentConflict(params: CheckConflictParams): ConflictCh
 
   // 3. Faculty Max Weekly Hours Check
   const maxWeeklyHours = faculty?.maxWeeklyHours ?? 20;
-  const currentHours = faculty ? calculateFacultyAllocatedHours(faculty.id, assignments, item.id) : 0;
+  const currentHours = faculty ? calculateFacultyAllocatedHours(faculty.id, assignments, item.id, item.sharedGroupId) : 0;
   const projectedHours = currentHours + item.duration;
 
   if (faculty && projectedHours > maxWeeklyHours) {
@@ -145,6 +182,8 @@ export function checkAssignmentConflict(params: CheckConflictParams): ConflictCh
   );
 
   for (const existing of otherAssignmentsSameDay) {
+    if (item.sharedGroupId && existing.sharedGroupId === item.sharedGroupId) continue;
+
     const overlaps = isSlotOverlapping(
       item.startSlot,
       item.duration,
@@ -229,15 +268,17 @@ export function getFacultyAvailabilityForSlot(
   subjectList: Subject[] = [],
   classList: CollegeClass[] = [],
   labList: Lab[] = [],
-  roomList: Room[] = []
+  roomList: Room[] = [],
+  excludeSharedGroupId?: string
 ) {
   return facultyList.map((faculty) => {
-    const allocatedHours = calculateFacultyAllocatedHours(faculty.id, assignments, excludeAssignmentId);
+    const allocatedHours = calculateFacultyAllocatedHours(faculty.id, assignments, excludeAssignmentId, excludeSharedGroupId);
     const wouldExceedHours = allocatedHours + duration > faculty.maxWeeklyHours;
 
-    // Check if double-booked (either as primary facultyId or inside 4-batch labBatches)
+    // Check if double-booked (primary facultyId, labBatches, multiSubjects, or advancedLabSubjects)
     const conflictingAssignment = assignments.find((a) => {
       if (a.id === excludeAssignmentId) return false;
+      if (excludeSharedGroupId && a.sharedGroupId === excludeSharedGroupId) return false;
       if (a.day !== day) return false;
       if (!assignmentIncludesFaculty(a, faculty.id)) return false;
       return isSlotOverlapping(startSlot, duration, a.startSlot, a.duration);
@@ -252,8 +293,28 @@ export function getFacultyAvailabilityForSlot(
       const slotLabel = TIME_SLOTS[conflictingAssignment.startSlot]?.shortLabel ?? '';
       const matchedBatch = conflictingAssignment.labBatches?.find((b) => b.facultyId === faculty.id);
       const matchedMulti = conflictingAssignment.multiSubjects?.find((m) => m.facultyId === faculty.id);
-      const effectiveSubjId = matchedBatch?.subjectId || matchedMulti?.subjectId || conflictingAssignment.subjectId;
-      const effectiveLabId = matchedBatch?.labId || conflictingAssignment.labId;
+      let matchedAdvGroup: AdvancedLabSubjectGroup | undefined;
+      let matchedAdvBatch: AdvancedLabSubjectGroup['batches'][number] | undefined;
+      if (conflictingAssignment.advancedLabSubjects) {
+        for (const grp of conflictingAssignment.advancedLabSubjects) {
+          const foundB = grp.batches?.find((b) => b.facultyId === faculty.id);
+          if (foundB) {
+            matchedAdvGroup = grp;
+            matchedAdvBatch = foundB;
+            break;
+          }
+        }
+      }
+
+      const effectiveSubjId =
+        matchedBatch?.subjectId ||
+        matchedAdvGroup?.subjectId ||
+        matchedMulti?.subjectId ||
+        conflictingAssignment.subjectId;
+      const effectiveLabId =
+        matchedBatch?.labId ||
+        matchedAdvBatch?.labId ||
+        conflictingAssignment.labId;
       const effectiveRoomId = matchedMulti?.roomId || conflictingAssignment.roomId;
       const subjCode = subjectList.find((s) => s.id === effectiveSubjId)?.code || '';
 
@@ -281,6 +342,7 @@ export function getFacultyAvailabilityForSlot(
       const parts = [];
       if (subjCode) parts.push(subjCode);
       if (matchedBatch) parts.push(`Batch ${matchedBatch.id}`);
+      if (matchedAdvBatch) parts.push(`Adv ${matchedAdvBatch.id}`);
       if (matchedMulti) parts.push('Multi-Subj');
       if (className) parts.push(className);
       if (venueName) parts.push(venueName);
@@ -314,12 +376,14 @@ export function getRoomAvailabilityForSlot(
   excludeAssignmentId?: string,
   subjectList: Subject[] = [],
   classList: CollegeClass[] = [],
-  facultyList: Faculty[] = []
+  facultyList: Faculty[] = [],
+  excludeSharedGroupId?: string
 ) {
   return roomList.map((room) => {
     // Find if any assignment on this day & slot is using this room (including Multi-Subject Mode)
     const conflictingAssignment = assignments.find((a) => {
       if (a.id === excludeAssignmentId) return false;
+      if (excludeSharedGroupId && a.sharedGroupId === excludeSharedGroupId) return false;
       if (a.day !== day) return false;
 
       if (!assignmentIncludesRoom(a, room.id)) return false;
@@ -375,12 +439,14 @@ export function getLabAvailabilityForSlot(
   excludeAssignmentId?: string,
   subjectList: Subject[] = [],
   classList: CollegeClass[] = [],
-  facultyList: Faculty[] = []
+  facultyList: Faculty[] = [],
+  excludeSharedGroupId?: string
 ) {
   return labList.map((lab) => {
-    // Find if any assignment on this day & slot is using this lab (including 4-batch labBatches)
+    // Find if any assignment on this day & slot is using this lab (labBatches or advancedLabSubjects)
     const conflictingAssignment = assignments.find((a) => {
       if (a.id === excludeAssignmentId) return false;
+      if (excludeSharedGroupId && a.sharedGroupId === excludeSharedGroupId) return false;
       if (a.day !== day) return false;
 
       if (!assignmentIncludesLab(a, lab.id)) return false;
@@ -394,8 +460,26 @@ export function getLabAvailabilityForSlot(
     if (conflictingAssignment) {
       const slotLabel = TIME_SLOTS[conflictingAssignment.startSlot]?.shortLabel ?? '';
       const matchedBatch = conflictingAssignment.labBatches?.find((b) => b.labId === lab.id);
-      const effectiveSubjId = matchedBatch?.subjectId || conflictingAssignment.subjectId;
-      const effectiveFacId = matchedBatch?.facultyId || conflictingAssignment.facultyId;
+      let matchedAdvGroup: AdvancedLabSubjectGroup | undefined;
+      let matchedAdvBatch: AdvancedLabSubjectGroup['batches'][number] | undefined;
+      if (conflictingAssignment.advancedLabSubjects) {
+        for (const grp of conflictingAssignment.advancedLabSubjects) {
+          const foundB = grp.batches?.find((b) => b.labId === lab.id);
+          if (foundB) {
+            matchedAdvGroup = grp;
+            matchedAdvBatch = foundB;
+            break;
+          }
+        }
+      }
+      const effectiveSubjId =
+        matchedBatch?.subjectId ||
+        matchedAdvGroup?.subjectId ||
+        conflictingAssignment.subjectId;
+      const effectiveFacId =
+        matchedBatch?.facultyId ||
+        matchedAdvBatch?.facultyId ||
+        conflictingAssignment.facultyId;
       const subj = subjectList.find((s) => s.id === effectiveSubjId);
       const fac = facultyList.find((f) => f.id === effectiveFacId);
       
@@ -410,6 +494,7 @@ export function getLabAvailabilityForSlot(
       const parts = [];
       if (subj?.code) parts.push(subj.code);
       if (matchedBatch) parts.push(`Batch ${matchedBatch.id}`);
+      if (matchedAdvBatch) parts.push(`Adv ${matchedAdvBatch.id}`);
       if (className) parts.push(className);
       if (fac?.name) parts.push(`(${fac.name})`);
       conflictDetail = parts.join(' · ');
@@ -437,11 +522,13 @@ export function getClassAvailabilityForSlot(
   excludeAssignmentId?: string,
   subjectList: Subject[] = [],
   labList: Lab[] = [],
-  roomList: Room[] = []
+  roomList: Room[] = [],
+  excludeSharedGroupId?: string
 ) {
   return classList.map((cls) => {
     const conflictingAssignment = assignments.find((a) => {
       if (a.id === excludeAssignmentId) return false;
+      if (excludeSharedGroupId && a.sharedGroupId === excludeSharedGroupId) return false;
       if (a.day !== day) return false;
 
       const isThisClassInvolved =
